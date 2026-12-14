@@ -128,7 +128,7 @@ func TestTasks_DueDates(t *testing.T) {
 }
 
 // Notices about due dates (ADR-0023): once «soon», once «overdue», to the
-// assignee only, after 09:00 of the workspace; a new date or assignee
+// assignees and the responsible (ADR-0025), after 09:00 of the workspace; a new date or assignee
 // notices again; other workspaces' tasks are their own.
 func TestTasks_DueNotices(t *testing.T) {
 	in := setupInbox(t)
@@ -190,7 +190,7 @@ func TestTasks_DueNotices(t *testing.T) {
 		{soon, "soon", []string{"due_soon"}},
 		{late, "overdue", []string{"overdue"}},
 		{far, "", nil},
-		{nobody, "", nil},
+		{nobody, "overdue", nil}, // marked, nobody told (ADR-0025)
 		{closed, "", nil},
 	} {
 		if got := notice(c.task.Id); got != c.notice {

@@ -30,7 +30,7 @@ func (q *Queries) ArticleExists(ctx context.Context, arg ArticleExistsParams) (b
 
 const articleTasks = `-- name: ArticleTasks :many
 SELECT t.id, t.project_id, p.key AS project_key, t.number, t.title, t.status, t.assignee_id, t.updated_at,
-       task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $1::uuid, $2::boolean)::boolean AS visible
+       task_visible(t.workspace_id, t.project_id, t.id, t.created_by, $1::uuid, $2::boolean)::boolean AS visible
 FROM kb_article_tasks l
 JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id
 JOIN task_projects p ON p.workspace_id = t.workspace_id AND p.id = t.project_id
@@ -97,7 +97,7 @@ func (q *Queries) ArticleTasks(ctx context.Context, arg ArticleTasksParams) ([]A
 
 const contactTasks = `-- name: ContactTasks :many
 SELECT t.id, t.project_id, p.key AS project_key, t.number, t.title, t.status, t.assignee_id, t.updated_at,
-       task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $1::uuid, $2::boolean)::boolean AS visible
+       task_visible(t.workspace_id, t.project_id, t.id, t.created_by, $1::uuid, $2::boolean)::boolean AS visible
 FROM tasks t
 JOIN task_projects p ON p.workspace_id = t.workspace_id AND p.id = t.project_id
 WHERE t.workspace_id = $3

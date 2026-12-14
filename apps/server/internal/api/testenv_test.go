@@ -77,6 +77,35 @@ type env struct {
 	// Anthropic and OpenAI.
 	llm *fakeLLM
 	ai  *ai.Service
+	// notices records what the tasks module told members, before Telegram.
+	notices *noticeLog
+}
+
+// noticeLog records the notices of tasks and passes them on.
+type noticeLog struct {
+	next tasks.Notifier
+	mu   sync.Mutex
+	all  []tasks.Notice
+}
+
+func (l *noticeLog) TaskNotify(ctx context.Context, tx pgx.Tx, n tasks.Notice) error {
+	l.mu.Lock()
+	l.all = append(l.all, n)
+	l.mu.Unlock()
+	return l.next.TaskNotify(ctx, tx, n)
+}
+
+// of lists the notice kinds of a task, in order, with their members.
+func (l *noticeLog) of(task uuid.UUID) []tasks.Notice {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []tasks.Notice
+	for _, n := range l.all {
+		if n.TaskID == task {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // fakeLLM answers each request with the next queued answer; none queued
@@ -237,7 +266,8 @@ func newEnv(t *testing.T, o envOptions) *env {
 	taskSvc := tasks.New(app, tasks.Options{Conversations: convs, Drafter: ais, Files: files, Scanner: o.taskScanner, Log: quiet})
 	// Messages about tasks go through the fake Bot API as well (TK-02).
 	notifs.SetTelegram(notifications.TelegramOptions{Sealer: sealer, Bots: bots, Channels: chans, Jobs: inserter, Log: quiet})
-	taskSvc.SetNotifier(notifs)
+	notices := &noticeLog{next: notifs}
+	taskSvc.SetNotifier(notices)
 	ten.AddMemberHook(MemberHandOver(convs, taskSvc, notifs))
 	convs.AddFixWaiter(conversations.FixSourceIssues, integ.HasOpenIssue)
 	convs.AddFixWaiter(conversations.FixSourceTasks, taskSvc.HasOpenTask)
@@ -265,7 +295,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 	return &env{
 		t: t, h: NewRouter(deps), tenancy: ten, files: files, ownerDB: d.OwnerURL, mail: sender, bots: bots,
 		db: d, app: app, convs: convs, ingest: reports, rdb: rc, prefix: prefix, github: gh, integrations: integ,
-		widget: widgets, routing: router, llm: llm, notifications: notifs, tasks: taskSvc, ai: ais,
+		widget: widgets, routing: router, llm: llm, notifications: notifs, tasks: taskSvc, ai: ais, notices: notices,
 	}
 }
 

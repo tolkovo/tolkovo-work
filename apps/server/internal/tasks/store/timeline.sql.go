@@ -57,22 +57,24 @@ WHERE t.workspace_id = $1 AND t.due_on IS NOT NULL
   AND coalesce(t.start_on, (t.created_at AT TIME ZONE 'UTC')::date) <= $3::date
   AND ($4::boolean OR t.closed_at IS NULL)
   AND ($5::uuid IS NULL OR t.project_id = $5::uuid)
-  AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $6::uuid, $7::boolean)
-  AND ($8::uuid IS NULL OR t.assignee_id = $8::uuid)
-  AND (NOT $9::boolean OR t.assignee_id IS NULL)
-  AND ($10::uuid IS NULL OR t.queue_id = $10::uuid)
-  AND (NOT $11::boolean OR t.queue_id IS NULL)
-  AND ($12::uuid IS NULL OR t.topic_id = $12::uuid)
-  AND (NOT $13::boolean OR t.topic_id IS NULL)
-  AND ($14::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = $14::boolean)
-  AND ($15::uuid IS NULL OR t.epic_id = $15::uuid OR t.id = $15::uuid)
-  AND (NOT $16::boolean OR (t.epic_id IS NULL AND t.kind = 'task'))
-  AND ($17::uuid IS NULL OR EXISTS (
+  AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, $6::uuid, $7::boolean)
+  AND ($8::uuid IS NULL OR task_person(t.workspace_id, t.id, $8::uuid, 'assignee'))
+  AND (NOT $9::boolean OR NOT task_person(t.workspace_id, t.id, NULL, 'assignee'))
+  AND ($10::uuid IS NULL OR task_mine(t.workspace_id, t.id, t.status, $10::uuid))
+  AND ($11::uuid IS NULL OR task_person(t.workspace_id, t.id, $11::uuid, $12::text))
+  AND ($13::uuid IS NULL OR t.queue_id = $13::uuid)
+  AND (NOT $14::boolean OR t.queue_id IS NULL)
+  AND ($15::uuid IS NULL OR t.topic_id = $15::uuid)
+  AND (NOT $16::boolean OR t.topic_id IS NULL)
+  AND ($17::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = $17::boolean)
+  AND ($18::uuid IS NULL OR t.epic_id = $18::uuid OR t.id = $18::uuid)
+  AND (NOT $19::boolean OR (t.epic_id IS NULL AND t.kind = 'task'))
+  AND ($20::uuid IS NULL OR EXISTS (
        SELECT 1 FROM task_tag_links l
-       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $17::uuid))
-  AND ($18::text = '' OR t.title ILIKE '%' || $18::text || '%' OR t.number::text = $18::text OR t.id = $19::uuid)
+       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $20::uuid))
+  AND ($21::text = '' OR t.title ILIKE '%' || $21::text || '%' OR t.number::text = $21::text OR t.id = $22::uuid)
 ORDER BY t.due_on, t.number, t.id
-LIMIT $20
+LIMIT $23
 `
 
 type TimelineTasksParams struct {
@@ -85,6 +87,9 @@ type TimelineTasksParams struct {
 	SeeAll      bool
 	AssigneeID  *uuid.UUID
 	Unassigned  bool
+	Mine        *uuid.UUID
+	Person      *uuid.UUID
+	PersonRole  *string
 	QueueID     *uuid.UUID
 	NoQueue     bool
 	TopicID     *uuid.UUID
@@ -114,6 +119,9 @@ func (q *Queries) TimelineTasks(ctx context.Context, arg TimelineTasksParams) ([
 		arg.SeeAll,
 		arg.AssigneeID,
 		arg.Unassigned,
+		arg.Mine,
+		arg.Person,
+		arg.PersonRole,
 		arg.QueueID,
 		arg.NoQueue,
 		arg.TopicID,

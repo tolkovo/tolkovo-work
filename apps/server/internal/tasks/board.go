@@ -58,12 +58,13 @@ type BoardFilter struct {
 	ProjectID  *uuid.UUID
 	AssigneeID *uuid.UUID
 	Unassigned bool
-	QueueID    *uuid.UUID
-	NoQueue    bool
-	TopicID    *uuid.UUID
-	NoTopic    bool
-	TagID      *uuid.UUID
-	Query      string
+	PersonFilter
+	QueueID *uuid.UUID
+	NoQueue bool
+	TopicID *uuid.UUID
+	NoTopic bool
+	TagID   *uuid.UUID
+	Query   string
 	// ClosedDays is how many days back the done column reaches; 0 is
 	// DefaultClosedDays.
 	ClosedDays int
@@ -98,6 +99,9 @@ type Column struct {
 // longest in it; done holds the tasks closed in the last ClosedDays days,
 // the latest first.
 func (s *Service) Board(ctx context.Context, workspaceID uuid.UUID, f BoardFilter) ([]Column, error) {
+	if err := f.valid(); err != nil {
+		return nil, err
+	}
 	if f.ClosedDays == 0 {
 		f.ClosedDays = DefaultClosedDays
 	}
@@ -137,7 +141,7 @@ func (s *Service) Board(ctx context.Context, workspaceID uuid.UUID, f BoardFilte
 		rows, err := q.BoardTasks(ctx, store.BoardTasksParams{
 			WorkspaceID: workspaceID, PerColumn: BoardColumnLimit, ClosedSince: s.now().AddDate(0, 0, -f.ClosedDays), Canceled: f.Canceled,
 			ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
-			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
+			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, Mine: f.Mine, Person: f.Person, PersonRole: textOf(f.PersonRole), QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
 			TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), RefID: refID,
 			EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due, Today: today, SoonUntil: soonUntil,
 		})
@@ -186,7 +190,7 @@ func (s *Service) listFlow(ctx context.Context, workspaceID uuid.UUID, f Filter,
 	p := store.ListTasksFlowParams{
 		WorkspaceID: workspaceID, Status: f.Status, ClosedSince: since, ClosedOrder: closed(f.Status),
 		ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
-		AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
+		AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, Mine: f.Mine, Person: f.Person, PersonRole: textOf(f.PersonRole), QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
 		TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), Lim: int32(limit + 1), //nolint:gosec // G115: bounded by pageLimit
 		EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due,
 	}

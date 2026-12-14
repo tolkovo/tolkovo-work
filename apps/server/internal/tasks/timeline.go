@@ -34,15 +34,16 @@ type TimelineFilter struct {
 	ProjectID  *uuid.UUID
 	AssigneeID *uuid.UUID
 	Unassigned bool
-	QueueID    *uuid.UUID
-	NoQueue    bool
-	TopicID    *uuid.UUID
-	NoTopic    bool
-	TagID      *uuid.UUID
-	Blocked    *bool
-	EpicID     *uuid.UUID
-	NoEpic     bool
-	Query      string
+	PersonFilter
+	QueueID *uuid.UUID
+	NoQueue bool
+	TopicID *uuid.UUID
+	NoTopic bool
+	TagID   *uuid.UUID
+	Blocked *bool
+	EpicID  *uuid.UUID
+	NoEpic  bool
+	Query   string
 }
 
 // BlockLink is a blocks link between two tasks of the chart: From blocks
@@ -65,6 +66,9 @@ type Timeline struct {
 // window, in the order of their due dates, with the blocks links between
 // them (ADR-0024).
 func (s *Service) Timeline(ctx context.Context, workspaceID uuid.UUID, f TimelineFilter) (Timeline, error) {
+	if err := f.valid(); err != nil {
+		return Timeline{}, err
+	}
 	if f.To.Before(f.From) {
 		return Timeline{}, fmt.Errorf("%w: the window ends before it starts", ErrInvalid)
 	}
@@ -89,7 +93,7 @@ func (s *Service) Timeline(ctx context.Context, workspaceID uuid.UUID, f Timelin
 		rows, err := q.TimelineTasks(ctx, store.TimelineTasksParams{
 			WorkspaceID: workspaceID, FromDay: dateOf(&f.From), ToDay: dateOf(&f.To), AllStates: f.All,
 			ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
-			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
+			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, Mine: f.Mine, Person: f.Person, PersonRole: textOf(f.PersonRole), QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
 			Blocked: boolOf(f.Blocked), EpicID: f.EpicID, NoEpic: f.NoEpic, TagID: f.TagID,
 			Query: likeEscape(strings.TrimSpace(f.Query)), RefID: refID, Lim: TimelineLimit + 1,
 		})

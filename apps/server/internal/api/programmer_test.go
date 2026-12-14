@@ -70,58 +70,6 @@ func TestProgrammer_SeesLinkedConversations(t *testing.T) {
 		http.StatusBadRequest, "invalid_request")
 }
 
-// A task put in review goes to its author for checking and back to the
-// programmer in progress; a chosen assignee wins (ADR-0020).
-func TestProgrammer_ReviewGoesBackToAuthor(t *testing.T) {
-	in := setupInbox(t)
-	op, opID := in.op, in.sop.User.Id
-	dev, devID := in.joinAs(t, "dev@example.test", "dev-home", tenancy.RoleProgrammer)
-
-	task := decode[oapi.Task](t, op.do(http.MethodPost, "/api/v1/tasks", map[string]any{"title": "Кнопка оплаты", "assignee_id": devID}))
-	base := "/api/v1/tasks/" + task.Id.String()
-	put := func(c *client, cur oapi.Task, edit func(map[string]any)) oapi.Task {
-		t.Helper()
-		rec := c.do(http.MethodPut, base, taskUpdate(cur, edit))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("update: %d %s", rec.Code, rec.Body)
-		}
-		return decode[oapi.Task](t, rec)
-	}
-	task = put(dev, task, func(b map[string]any) { b["status"] = "in_progress" })
-	task = put(dev, task, func(b map[string]any) { b["status"] = "review" })
-	if task.AssigneeId == nil || *task.AssigneeId != opID {
-		t.Fatalf("review goes to the author: %+v", task.AssigneeId)
-	}
-	// The check failed: back in progress, back to the programmer.
-	task = put(op, task, func(b map[string]any) { b["status"] = "in_progress" })
-	if task.AssigneeId == nil || *task.AssigneeId != devID {
-		t.Fatalf("back in progress: %+v", task.AssigneeId)
-	}
-	// A chosen assignee wins over the return.
-	_, adminID := in.joinAs(t, "admin@example.test", "admin-home", tenancy.RoleAdmin)
-	task = put(dev, task, func(b map[string]any) { b["status"] = "review"; b["assignee_id"] = adminID })
-	if task.AssigneeId == nil || *task.AssigneeId != adminID {
-		t.Fatalf("chosen reviewer: %+v", task.AssigneeId)
-	}
-	task = put(in.owner, task, func(b map[string]any) { b["status"] = "in_progress" })
-	if task.AssigneeId == nil || *task.AssigneeId != adminID {
-		t.Fatalf("nobody to hand back to, the reviewer keeps it: %+v", task.AssigneeId)
-	}
-	// The author left the team: the task stays with the programmer.
-	task = put(in.owner, task, func(b map[string]any) { b["assignee_id"] = devID })
-	if rec := in.owner.do(http.MethodPost, "/api/v1/members/"+opID.String()+"/deactivate", map[string]any{}); rec.Code != http.StatusNoContent {
-		t.Fatalf("remove author: %d %s", rec.Code, rec.Body)
-	}
-	task = put(dev, task, func(b map[string]any) { b["status"] = "review" })
-	if task.AssigneeId == nil || *task.AssigneeId != devID {
-		t.Fatalf("author gone, the task stays: %+v", task.AssigneeId)
-	}
-	// A message goes to the author when the task comes back to them.
-	if n := in.e.ownerCount(`SELECT count(*) FROM outbox_events WHERE topic = 'task.changed' AND payload->>'assigned' = 'true' AND payload->>'assignee_id' = $1`, opID.String()); n != 1 {
-		t.Fatalf("assigned events for the author: %d", n)
-	}
-}
-
 // Made a programmer, an operator gives up their conversations; tasks stay.
 func TestProgrammer_RoleChangeHandsOverConversations(t *testing.T) {
 	in := setupInbox(t)

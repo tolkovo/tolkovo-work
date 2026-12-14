@@ -37,7 +37,7 @@ const task = (id: string, patch: Partial<Task> = {}): Task => ({
   start_on: null,
   kind: "task",
   epic: null,
-  epic_progress: null,
+  epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [],
   waiting_on: [],
   version: 3,
   conversation_ids: [],

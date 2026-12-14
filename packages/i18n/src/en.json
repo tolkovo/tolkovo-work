@@ -1675,7 +1675,15 @@
       "epic": "Added to an epic",
       "noEpic": "Taken out of its epic",
       "start": "Start: {date}",
-      "noStart": "Start removed"
+      "noStart": "Start removed",
+      "peopleAdded": "{role}: {names} added",
+      "peopleRemoved": "{role}: {names} removed"
+    },
+    "role": {
+      "reporter": "Reporters",
+      "assignee": "Assignees",
+      "tester": "Testers",
+      "responsible": "Responsible"
     },
     "queueDeleted": "a deleted queue",
     "comment": "Comment",

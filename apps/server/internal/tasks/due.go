@@ -37,8 +37,8 @@ const (
 	dueNoticeOverdue = "overdue"
 )
 
-// DueNotices tells assignees about their tasks due soon or overdue, once
-// each (ADR-0023). sys connects as tolkovo_system and only finds the
+// DueNotices tells the assignees and the responsible (ADR-0025) about their
+// tasks due soon or overdue, once each (ADR-0023). sys connects as tolkovo_system and only finds the
 // candidates (policy system_see_due); each is checked against its
 // workspace's clock and noticed in its tenant transaction. A failure is
 // logged and retried on the next run.
@@ -61,7 +61,10 @@ func (s *Service) DueNotices(ctx context.Context, sys store.DBTX) error {
 	return nil
 }
 
-// dueNotice tells the assignee of one task, if its workspace's clock says so.
+// dueNotice tells the people of one task, if its workspace's clock says
+// so. A task with nobody to tell is marked all the same, without an event,
+// so it does not come back every run; a change of its people forgets the
+// mark (keepDueNotice).
 func (s *Service) dueNotice(ctx context.Context, workspaceID, taskID uuid.UUID) error {
 	return s.db.InTenantTx(ctx, workspaceID, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -72,7 +75,7 @@ func (s *Service) dueNotice(ctx context.Context, workspaceID, taskID uuid.UUID) 
 		if err != nil {
 			return err
 		}
-		if row.ClosedAt != nil || row.AssigneeID == nil || !row.DueOn.Valid {
+		if row.ClosedAt != nil || !row.DueOn.Valid {
 			return nil
 		}
 		now, err := s.localNow(ctx, q, workspaceID)
@@ -86,13 +89,24 @@ func (s *Service) dueNotice(ctx context.Context, workspaceID, taskID uuid.UUID) 
 		if err := q.SetDueNotice(ctx, store.SetDueNoticeParams{DueNotice: &stored, WorkspaceID: workspaceID, ID: taskID}); err != nil {
 			return err
 		}
-		if err := s.notify(ctx, tx, row, kind, []uuid.UUID{*row.AssigneeID}); err != nil {
+		people, err := peopleOf(ctx, q, workspaceID, []uuid.UUID{taskID})
+		if err != nil {
 			return err
 		}
-		return outbox.Add(ctx, tx, workspaceID, "task.changed", map[string]any{
-			"task_id": row.ID, "project_id": row.ProjectID, "assignee_id": row.AssigneeID, "actor_id": nil,
-			"assigned": false, "unblocked": false, "due_notice": kind,
-		})
+		to := dueRecipients(people[taskID])
+		if len(to) == 0 {
+			return nil
+		}
+		told := newNotices()
+		if err := s.tell(ctx, tx, row, told, kind, to); err != nil {
+			return err
+		}
+		payload, err := eventPayload(ctx, q, row, nil, told)
+		if err != nil {
+			return err
+		}
+		payload["assigned"], payload["unblocked"], payload["due_notice"] = false, false, kind
+		return outbox.Add(ctx, tx, workspaceID, "task.changed", payload)
 	})
 }
 

@@ -36,11 +36,12 @@ type FlowFilter struct {
 	ProjectID  *uuid.UUID
 	AssigneeID *uuid.UUID
 	Unassigned bool
-	QueueID    *uuid.UUID
-	NoQueue    bool
-	TopicID    *uuid.UUID
-	NoTopic    bool
-	TagID      *uuid.UUID
+	PersonFilter
+	QueueID *uuid.UUID
+	NoQueue bool
+	TopicID *uuid.UUID
+	NoTopic bool
+	TagID   *uuid.UUID
 	// Days back the period reaches, today included; 0 is DefaultFlowDays.
 	Days int
 }
@@ -97,6 +98,9 @@ type FlowAging struct {
 
 // Flow returns the metrics of the last f.Days days.
 func (s *Service) Flow(ctx context.Context, workspaceID uuid.UUID, f FlowFilter) (Flow, error) {
+	if err := f.valid(); err != nil {
+		return Flow{}, err
+	}
 	if f.Days == 0 {
 		f.Days = DefaultFlowDays
 	}
@@ -118,7 +122,7 @@ func (s *Service) Flow(ctx context.Context, workspaceID uuid.UUID, f FlowFilter)
 		since := midnight(now).AddDate(0, 0, -(f.Days - 1))
 		rows, err := q.FlowTasks(ctx, store.FlowTasksParams{
 			WorkspaceID: workspaceID, Since: since, ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
-			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned,
+			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, Mine: f.Mine, Person: f.Person, PersonRole: textOf(f.PersonRole),
 			QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic, TagID: f.TagID, Lim: flowTaskLimit + 1,
 		})
 		if err != nil {

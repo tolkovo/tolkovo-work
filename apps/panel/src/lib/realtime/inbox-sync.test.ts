@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeApi, json, ownerSession, problem, type FakeRoutes } from "../../test/fake-api";
 import { createPanelApiClient } from "../api";
 import { tabFilter } from "../inbox/tabs";
-import { createInboxSync } from "./inbox-sync";
+import { createInboxSync, taskNoticeFor } from "./inbox-sync";
 import { applySignal, useSignalStore } from "./signals";
 
 const conv = (id: string, minute: number, patch: Partial<Conversation> = {}): Conversation => ({
@@ -190,7 +190,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [] as { id: string; ref: string | null }[], version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
+      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [] as { id: string; ref: string | null }[], version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     const api = fakeApi({ routes: { "GET /tasks/t1": () => json(200, task) } });
     const queryClient = new QueryClient();
@@ -217,7 +217,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null as string | null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: "2026-10-03", due_in_days: -1, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [] as { id: string; ref: string | null }[],
+      due_on: "2026-10-03", due_in_days: -1, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [] as { id: string; ref: string | null }[],
       version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     let task = base;
@@ -253,7 +253,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [{ id: "t9", ref: "TSK-9" }] as { id: string; ref: string | null }[],
+      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [{ id: "t9", ref: "TSK-9" }] as { id: string; ref: string | null }[],
       version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     const api = fakeApi({ routes: { "GET /tasks/t1": () => json(200, task) } });
@@ -314,5 +314,32 @@ describe("createInboxSync", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(invalidate.mock.calls.map(([f]) => f?.queryKey)).toEqual([queue, queryKeys.contacts]);
     sync.stop();
+  });
+});
+
+describe("taskNoticeFor", () => {
+  it("reads notified (ADR-0025): each member their own notice, never someone else's", () => {
+    const data = {
+      assignee_id: "u1",
+      actor_id: "u3",
+      assigned: true,
+      notified: [
+        { user_id: "u1", kind: "assigned" },
+        { user_id: "u2", kind: "assigned" },
+        { user_id: "u4", kind: "review" },
+      ],
+    };
+    expect(taskNoticeFor(data, "u2")).toBe("assigned"); // the second assignee too
+    expect(taskNoticeFor(data, "u4")).toBe("review");
+    expect(taskNoticeFor(data, "u5")).toBeUndefined();
+    expect(taskNoticeFor({ ...data, notified: [] }, "u1")).toBeUndefined(); // notified wins over assigned
+  });
+
+  it("reads an event written before notified by its assignee fields", () => {
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u2", assigned: true }, "u1")).toBe("assigned");
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u1", assigned: true }, "u1")).toBeUndefined();
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u2", unblocked: true }, "u1")).toBe("unblocked");
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: null, due_notice: "overdue" }, "u1")).toBe("overdue");
+    expect(taskNoticeFor({ assignee_id: "u2", actor_id: null, due_notice: "overdue" }, "u1")).toBeUndefined();
   });
 });

@@ -34,7 +34,7 @@ function task(id: string, over: Partial<Task> = {}): Task {
     start_on: null,
     kind: "task",
     epic: null,
-    epic_progress: null,
+    epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [],
     ...over,
   };
 }

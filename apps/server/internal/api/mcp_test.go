@@ -174,11 +174,11 @@ func TestMCP_AgentWorksATask(t *testing.T) {
 		if a.Kind == "comment" && (a.Text != "Исправлено в fix/export" || a.By == nil || !a.By.You) {
 			t.Fatalf("comment line: %+v", a)
 		}
-		if a.Kind == "assignee" && a.To != "User operator-home" {
-			t.Fatalf("assignee line names the member: %+v", a)
+		if a.Kind == "people" && (a.Role != "assignee" || !slices.Equal(a.Added, []string{"User operator-home"}) || len(a.Removed) != 0) {
+			t.Fatalf("people line names the member: %+v", a)
 		}
 	}
-	if got := strings.Join(kinds, ","); got != "created,assignee,status,comment,blocked,unblocked,status" {
+	if got := strings.Join(kinds, ","); got != "created,people,status,comment,blocked,unblocked,status" {
 		t.Fatalf("feed: %s", got)
 	}
 	// Done by the member, in the REST API too.
@@ -371,5 +371,60 @@ func TestMCP_DueDatesAndEpics(t *testing.T) {
 	}
 	if msg := agent.call("create_task", map[string]any{"title": "x", "epic": sub.Ref}, nil); msg == "" {
 		t.Fatal("a task was taken as an epic")
+	}
+}
+
+// An agent sets the people of a task by role, sees whose turn it is and
+// finds the tasks that are its own.
+func TestMCP_PeopleAndTurn(t *testing.T) {
+	in := setupInbox(t)
+	e, op := in.e, in.op
+	agent := &mcpAgent{t: t, c: e.client(), secret: issueToken(t, op, "Claude Code", "tasks:write").Secret}
+	owner := in.so.User.Id.String()
+
+	var task mcpTask
+	if msg := agent.call("create_task", map[string]any{"title": "Review flow", "people": map[string]any{
+		"assignee": []string{"me"}, "tester": []string{owner},
+	}}, &task); msg != "" || len(task.People["reporter"]) != 1 || !task.People["reporter"][0].You ||
+		len(task.People["tester"]) != 1 || task.People["tester"][0].You || task.Assignee == nil || !task.Assignee.You ||
+		len(task.Turn) != 1 || !task.Turn[0].You || task.People["responsible"] != nil {
+		t.Fatalf("create with people: %q %+v", msg, task)
+	}
+	// In review the tester's turn: no longer the agent's, still among its tasks by role.
+	var review mcpTask // fresh: decoding over task would keep its "you"
+	if msg := agent.call("update_task", map[string]any{"number": task.Number, "status": "review"}, &review); msg != "" ||
+		len(review.Turn) != 1 || review.Turn[0].You || review.Turn[0].ID.String() != owner || !review.Assignee.You {
+		t.Fatalf("review: %q %+v", msg, review)
+	}
+	var page struct {
+		Tasks []mcpTask `json:"tasks"`
+	}
+	if msg := agent.call("list_tasks", map[string]any{"mine": true}, &page); msg != "" || len(page.Tasks) != 0 {
+		t.Fatalf("not my turn: %q %+v", msg, page)
+	}
+	if msg := agent.call("list_tasks", map[string]any{"person": "me", "role": "assignee"}, &page); msg != "" || len(page.Tasks) != 1 {
+		t.Fatalf("by role: %q %+v", msg, page)
+	}
+	// The agent makes itself responsible: an open task it answers for is its own.
+	if msg := agent.call("update_task", map[string]any{"number": task.Number, "people": map[string]any{"responsible": []string{"me"}}}, &review); msg != "" ||
+		len(review.People["responsible"]) != 1 || len(review.People["tester"]) != 1 {
+		t.Fatalf("responsible: %q %+v", msg, review)
+	}
+	if msg := agent.call("list_tasks", map[string]any{"mine": true}, &page); msg != "" || len(page.Tasks) != 1 {
+		t.Fatalf("mine as responsible: %q %+v", msg, page)
+	}
+	for _, c := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"number": task.Number, "people": map[string]any{"owner": []string{"me"}}}, "unknown role"},
+		{map[string]any{"number": task.Number, "people": map[string]any{"tester": []string{"bob"}}}, "people.tester"},
+	} {
+		if msg := agent.call("update_task", c.args, nil); !strings.Contains(msg, c.want) {
+			t.Errorf("%v: %q, want %q", c.args, msg, c.want)
+		}
+	}
+	if msg := agent.call("list_tasks", map[string]any{"person": "bob"}, nil); !strings.Contains(msg, "person") {
+		t.Errorf("bad person: %q", msg)
 	}
 }

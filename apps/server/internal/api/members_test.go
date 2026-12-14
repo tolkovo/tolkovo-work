@@ -126,8 +126,13 @@ func TestMembers_Deactivate(t *testing.T) {
 	if gotTask.AssigneeId != nil || gotTask.Version != task.Version+1 {
 		t.Fatalf("task handed over: %+v", gotTask)
 	}
-	if n := in.e.ownerCount(`SELECT count(*) FROM task_activity WHERE task_id = $1 AND kind = 'assignee'`, task.Id); n != 1 {
-		t.Fatalf("assignee lines: %d", n)
+	if n := in.e.ownerCount(`SELECT count(*) FROM task_activity WHERE task_id = $1 AND kind = 'people'
+		AND meta->>'role' = 'assignee' AND meta->'people_removed' = jsonb_build_array($2::text)`, task.Id, opID.String()); n != 1 {
+		t.Fatalf("people lines: %d", n)
+	}
+	// They hold no role anywhere (ADR-0025).
+	if n := in.e.ownerCount(`SELECT count(*) FROM task_people WHERE user_id = $1`, opID); n != 0 {
+		t.Fatalf("roles left: %d", n)
 	}
 	q := decode[oapi.TaskQueueList](t, in.owner.do(http.MethodGet, "/api/v1/task-queues", nil))
 	for _, it := range q.Items {

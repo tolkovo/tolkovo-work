@@ -297,13 +297,22 @@ func (s *Service) recordBlocks(ctx context.Context, tx pgx.Tx, q *store.Queries,
 	for _, r := range rows {
 		t := r.Task
 		freed := closed(row.Status) && !r.Waiting
-		if err := changedWith(ctx, tx, t, actorID, false, freed); err != nil {
-			return err
-		}
-		if freed && t.AssigneeID != nil && !sameID(t.AssigneeID, actorID) {
-			if err := s.notify(ctx, tx, t, NoticeUnblocked, []uuid.UUID{*t.AssigneeID}); err != nil {
+		var told *notices
+		if freed {
+			told = newNotices()
+			if actorID != nil {
+				told = newNotices(*actorID)
+			}
+			people, err := peopleOf(ctx, q, t.WorkspaceID, []uuid.UUID{t.ID})
+			if err != nil {
 				return err
 			}
+			if err := s.tell(ctx, tx, t, told, NoticeUnblocked, people[t.ID].Assignee); err != nil {
+				return err
+			}
+		}
+		if err := event(ctx, tx, t, actorID, false, freed, told); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -401,7 +410,7 @@ func (s *Service) CloseAsDuplicate(ctx context.Context, workspaceID uuid.UUID, v
 		now := s.now()
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: cur.QueueID, TopicID: cur.TopicID, Title: cur.Title, Body: cur.Body, Status: StatusCanceled, Priority: cur.Priority,
-			AssigneeID: cur.AssigneeID, ClosedAt: &now, UpdatedAt: now, BlockedReason: nil, ReviewFrom: nil,
+			AssigneeID: cur.AssigneeID, ClosedAt: &now, UpdatedAt: now, BlockedReason: nil, ReviewFrom: nil, KeepDueNotice: cur.ClosedAt == nil,
 			DueOn: cur.DueOn, StartOn: cur.StartOn, Kind: cur.Kind, EpicID: cur.EpicID,
 			WorkspaceID: workspaceID, ID: taskID,
 		})
@@ -409,6 +418,9 @@ func (s *Service) CloseAsDuplicate(ctx context.Context, workspaceID uuid.UUID, v
 			return err
 		}
 		if err := s.recordChanges(ctx, tx, q, cur, row, actorID); err != nil {
+			return err
+		}
+		if err := changed(ctx, tx, row, &actorID, false); err != nil {
 			return err
 		}
 		out, err = loadTask(ctx, q, workspaceID, taskID)

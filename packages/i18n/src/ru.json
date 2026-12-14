@@ -1675,7 +1675,15 @@
       "epic": "Добавлена в эпик",
       "noEpic": "Убрана из эпика",
       "start": "Начало: {date}",
-      "noStart": "Начало снято"
+      "noStart": "Начало снято",
+      "peopleAdded": "{role}: добавлены {names}",
+      "peopleRemoved": "{role}: сняты {names}"
+    },
+    "role": {
+      "reporter": "Постановщики",
+      "assignee": "Исполнители",
+      "tester": "Тестировщики",
+      "responsible": "Ответственные"
     },
     "queueDeleted": "удалённая очередь",
     "comment": "Комментарий",

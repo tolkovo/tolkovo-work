@@ -339,9 +339,29 @@
             "project_id": { "$ref": "#/$defs/uuid", "description": "The task's project (ADR-0022). A member who does not see the task gets 404 on fetching it." },
             "assignee_id": { "$ref": "#/$defs/nullableUuid" },
             "actor_id": { "$ref": "#/$defs/nullableUuid", "description": "Who made the change; null for the AI bot, which creates tasks it collected (ADR-0018)." },
-            "assigned": { "type": "boolean", "description": "This change gave the task to assignee_id: their panel may tell them, unless they did it themselves (actor_id)." },
-            "unblocked": { "type": "boolean", "description": "The task waits for nothing now (ADR-0022): the assignee's panel may tell them, unless they did it themselves." },
-            "due_notice": { "enum": ["due_soon", "overdue"], "description": "The task is due today or tomorrow, or is overdue (ADR-0023): the assignee's panel tells them, once a task. Absent on other changes." }
+            "assigned": { "type": "boolean", "description": "This change gave the task a new first assignee (assignee_id); deprecated by notified (ADR-0025)." },
+            "unblocked": { "type": "boolean", "description": "The task waits for nothing now (ADR-0022); notified says whom to tell." },
+            "due_notice": { "enum": ["due_soon", "overdue"], "description": "The task is due today or tomorrow, or is overdue (ADR-0023); notified says whom to tell. Absent on other changes." },
+            "turn": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/uuid" },
+              "description": "Whose turn it is after the change (ADR-0025): the assignees, or the checkers in review; empty for a closed task. Absent in events written before 2026-12-14."
+            },
+            "notified": {
+              "type": "array",
+              "description": "Whom this change told and of what (ADR-0025): each member's panel may show theirs. Never the actor. Absent in events written before 2026-12-14.",
+              "items": {
+                "type": "object",
+                "required": ["user_id", "kind"],
+                "properties": {
+                  "user_id": { "$ref": "#/$defs/uuid" },
+                  "kind": {
+                    "enum": ["assigned", "reporter", "tester", "responsible", "review", "returned", "queued", "unblocked", "due_soon", "overdue"],
+                    "description": "assigned, reporter, tester, responsible: put in that role; review: the task came to them for checking; returned: back to work from the check; queued: a new task without an assignee in their queue; unblocked: it waits for nothing now; due_soon, overdue: its due date."
+                  }
+                }
+              }
+            }
           }
         }
       }

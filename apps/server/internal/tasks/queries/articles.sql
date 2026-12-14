@@ -28,7 +28,7 @@ DELETE FROM kb_article_tasks WHERE workspace_id = @workspace_id AND task_id = @t
 -- The tasks an article is linked to, open first, then the last changed;
 -- visible: the viewer sees the task (task_visible).
 SELECT t.id, t.project_id, p.key AS project_key, t.number, t.title, t.status, t.assignee_id, t.updated_at,
-       task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)::boolean AS visible
+       task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)::boolean AS visible
 FROM kb_article_tasks l
 JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id
 JOIN task_projects p ON p.workspace_id = t.workspace_id AND p.id = t.project_id
@@ -40,7 +40,7 @@ LIMIT 200;
 -- The tasks linked to the conversations of a contact, open first, then the
 -- last changed; visible: the viewer sees the task (task_visible).
 SELECT t.id, t.project_id, p.key AS project_key, t.number, t.title, t.status, t.assignee_id, t.updated_at,
-       task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)::boolean AS visible
+       task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)::boolean AS visible
 FROM tasks t
 JOIN task_projects p ON p.workspace_id = t.workspace_id AND p.id = t.project_id
 WHERE t.workspace_id = @workspace_id
