@@ -130,6 +130,8 @@ export function describeApiError<F extends string = string>(
       return { message: t("errors.projectNotEmpty") };
     case "link_exists":
       return { message: t("errors.linkExists"), ...(field ? { field } : {}) };
+    case "epic_has_tasks":
+      return { message: t("errors.epicHasTasks") };
     case "link_loop":
       return { message: t("errors.linkLoop"), ...(field ? { field } : {}) };
     case "tasks_disabled":

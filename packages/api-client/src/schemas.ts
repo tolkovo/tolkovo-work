@@ -597,6 +597,8 @@ export const taskLinkSchema = z.object({
 
 export const taskLinkListSchema = z.object({ items: z.array(taskLinkSchema) }) satisfies z.ZodType<Schemas["TaskLinkList"]>;
 
+export const taskKindSchema = z.enum(["task", "epic"]) satisfies z.ZodType<Schemas["TaskKind"]>;
+
 export const taskSchema = z.object({
   id: z.string(),
   project_id: z.string(),
@@ -622,6 +624,11 @@ export const taskSchema = z.object({
   conversation_count: z.number(),
   files: z.array(taskFileSchema),
   tag_ids: z.array(z.string()),
+  due_on: z.string().nullable(),
+  due_in_days: z.number().nullable(),
+  kind: taskKindSchema,
+  epic: z.object({ id: z.string(), ref: z.string().nullable(), title: z.string().nullable() }).nullable(),
+  epic_progress: z.object({ total: z.number(), closed: z.number() }).nullable(),
 }) satisfies z.ZodType<Schemas["Task"]>;
 
 export const taskPageSchema = z.object({
@@ -719,6 +726,9 @@ export const taskActivitySchema = z.object({
     "link_added",
     "link_removed",
     "moved",
+    "due",
+    "epic",
+    "kind",
   ]),
   body: z.string().optional(),
   from: z.string().optional(),

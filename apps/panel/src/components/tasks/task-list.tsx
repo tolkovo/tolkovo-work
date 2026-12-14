@@ -10,6 +10,8 @@ import { TASK_VIEWS, taskFilter, taskRef, type TasksSearch } from "../../lib/tas
 import { useMemberNames } from "../inbox/presence";
 import { TopicPill, useTopicMap } from "../inbox/topics";
 import { TaskPriorityMark, TaskStatusBadge, WaitingPlate } from "./task-bits";
+import { DueChip } from "./task-due";
+import { EpicBadge, EpicChip } from "./task-epic";
 import { LayoutSwitch, TaskFilters } from "./task-filters";
 import { MoveDialog, moveTargets } from "./task-move";
 import { ProjectSwitch, useCurrentTaskProject } from "./task-project";
@@ -210,9 +212,12 @@ function TaskRow({ task, search, selected, className }: { task: Task; search: Ta
       </span>
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-2">
         <TaskStatusBadge status={task.status} />
+        <EpicBadge task={task} />
+        <DueChip task={task} />
         <WaitingPlate task={task} />
         <TaskPriorityMark priority={task.priority} />
         <span className="min-w-0 truncate">{assignee}</span>
+        <EpicChip task={task} />
         {queue && <span className="min-w-0 truncate text-ink-3">· {queue}</span>}
         {topic && <TopicPill topic={topic} />}
         <TaskTagDots ids={task.tag_ids} />

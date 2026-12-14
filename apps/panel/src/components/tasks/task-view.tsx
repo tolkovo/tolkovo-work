@@ -31,6 +31,8 @@ import { TaskPriorityMark, TaskStatusBadge, WaitingPlate, control } from "./task
 import { BlockDialog, BlockedNote } from "./task-block";
 import { TaskArticles } from "./task-articles";
 import { AttachArea, TaskFileList, useFileDrafts } from "./task-files";
+import { DueChip, DueField, formatDue } from "./task-due";
+import { EpicBadge, EpicChip, EpicFields, Subtasks } from "./task-epic";
 import { DuplicateButton, TaskLinks } from "./task-links";
 import { MoveButton } from "./task-move";
 import { ProjectName, projectMembers, projectQueues } from "./task-project";
@@ -91,6 +93,9 @@ function Loaded({ task, search }: { task: Task; search: TasksSearch }) {
         <div className="flex flex-wrap items-center gap-2">
           <ProjectName projectId={task.project_id} />
           <TaskStatusBadge status={task.status} />
+          <EpicBadge task={task} />
+          <EpicChip task={task} search={search} />
+          <DueChip task={task} />
           <WaitingPlate task={task} />
           <TaskPriorityMark priority={task.priority} quietNormal={false} />
           <TaskTagsEditor selected={task.tag_ids} busy={update.isPending} onChange={(tag_ids) => change({ tag_ids })} />
@@ -120,6 +125,7 @@ function Loaded({ task, search }: { task: Task; search: TasksSearch }) {
             </section>
           )}
           <DescriptionFiles task={task} />
+          {task.kind === "epic" && <Subtasks task={task} search={search} disabled={update.isPending} onChange={change} />}
           <TaskLinks task={task} />
           <TaskArticles task={task} />
           <Conversations task={task} />
@@ -151,6 +157,13 @@ function Fields({ task, disabled, onChange }: { task: Task; disabled: boolean; o
     : [...assignees, ...(members ?? []).filter((m) => m.user_id === task.assignee_id)];
   const mayTake = me !== undefined && assignees.some((m) => m.user_id === me);
   const taking = mayTake && task.assignee_id !== me && !isClosed(task.status);
+  // Closing an epic with open tasks asks first (ADR-0023): its tasks stay as they are.
+  const [closing, setClosing] = useState<Task["status"] | null>(null);
+  const openSubtasks = task.kind === "epic" ? (task.epic_progress?.total ?? 0) - (task.epic_progress?.closed ?? 0) : 0;
+  const setStatus = (status: Task["status"]) => {
+    if (openSubtasks > 0 && isClosed(status) && !isClosed(task.status)) setClosing(status);
+    else onChange({ status });
+  };
   return (
     <aside aria-label={t("tasks.fieldsLabel")} className="flex flex-col gap-3">
       {taking && (
@@ -164,13 +177,13 @@ function Fields({ task, disabled, onChange }: { task: Task; disabled: boolean; o
         </Button>
       )}
       {next && (
-        <Button variant={taking ? "secondary" : "primary"} disabled={disabled} onClick={() => onChange({ status: next })}>
+        <Button variant={taking ? "secondary" : "primary"} disabled={disabled} onClick={() => setStatus(next)}>
           {t(`tasks.next.${task.status as "in_progress" | "review" | "verified"}`)}
         </Button>
       )}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={ids.status}>{t("tasks.fields.status")}</Label>
-        <Select id={ids.status} value={task.status} disabled={disabled} onChange={(e) => onChange({ status: e.currentTarget.value as Task["status"] })}>
+        <Select id={ids.status} value={task.status} disabled={disabled} onChange={(e) => setStatus(e.currentTarget.value as Task["status"])}>
           {TASK_STATUSES.map((s) => (
             <option key={s} value={s}>
               {t(`tasks.status.${s}`)}
@@ -178,6 +191,29 @@ function Fields({ task, disabled, onChange }: { task: Task; disabled: boolean; o
           ))}
         </Select>
       </div>
+      {closing && (
+        <div role="group" aria-label={t("tasks.epic.closeConfirmTitle")} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-3 text-[13px]">
+          <p className="m-0">{t("tasks.epic.closeConfirm", { count: openSubtasks })}</p>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={disabled}
+              onClick={() => {
+                onChange({ status: closing });
+                setClosing(null);
+              }}
+            >
+              {t(`tasks.status.${closing}`)}
+            </Button>
+            <Button size="sm" onClick={() => setClosing(null)}>
+              {t("tasks.cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+      <DueField task={task} disabled={disabled} onChange={(due_on) => onChange({ due_on })} />
+      <EpicFields task={task} disabled={disabled} onChange={onChange} />
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={ids.priority}>{t("tasks.fields.priority")}</Label>
         <Select
@@ -527,6 +563,15 @@ function ActivityLine({ activity: a }: { activity: TaskActivity }) {
     }
     case "moved":
       text = t("tasks.activity.moved", { from: a.from ?? "", to: a.to ?? "" });
+      break;
+    case "due":
+      text = a.to ? t("tasks.activity.due", { date: formatDue(a.to, i18n.language, true) }) : t("tasks.activity.noDue");
+      break;
+    case "kind":
+      text = t(a.to === "epic" ? "tasks.activity.toEpic" : "tasks.activity.toTask");
+      break;
+    case "epic":
+      text = a.to ? t("tasks.activity.epic") : t("tasks.activity.noEpic");
       break;
     default:
       text = "";

@@ -77,6 +77,8 @@ export type Notifier = {
   notifyTask: (task: Task) => void;
   /** A task of the member that waits for nothing now (ADR-0022): the quiet sound of the queue. */
   notifyUnblocked: (task: Task) => void;
+  /** A task of the member due soon or overdue (ADR-0023): the quiet sound, overdue on the desktop too. */
+  notifyDue: (task: Task, notice: "due_soon" | "overdue") => void;
   /** «Отправить тестовое уведомление»: a sound and a desktop notification, here and now. */
   test: () => void;
 };
@@ -124,6 +126,19 @@ export function createNotifier({ sound, leader, t, openConversationId, openConve
       if (settings.desktop) {
         showDesktop(t("notifications.alert.unblocked", { number: taskRef(task) }), task.title, `task-unblocked-${task.id}`, () =>
           openTask?.(task.id),
+        );
+      }
+    },
+    notifyDue(task, notice) {
+      if (!leader.isLeader()) return;
+      const settings = useNotifySettings.getState();
+      if (settings.sounds.queued) sound.play("queued", settings.volume);
+      if (settings.desktop) {
+        showDesktop(
+          t(notice === "overdue" ? "notifications.alert.overdue" : "notifications.alert.dueSoon", { number: taskRef(task) }),
+          task.title,
+          `task-due-${task.id}`,
+          () => openTask?.(task.id),
         );
       }
     },

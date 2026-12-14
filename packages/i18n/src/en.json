@@ -1099,7 +1099,8 @@
     "projectExists": "A project with this name or key exists, or another project had this key.",
     "projectNotEmpty": "The project has tasks — archive it instead.",
     "linkExists": "These tasks are linked already. Remove the link to change it.",
-    "linkLoop": "The tasks would wait for each other in a loop. Remove one of the links."
+    "linkLoop": "The tasks would wait for each other in a loop. Remove one of the links.",
+    "epicHasTasks": "The epic holds tasks: take them out of it before changing its type or moving it to another project."
   },
   "error": {
     "title": "Something went wrong",
@@ -1603,7 +1604,10 @@
       "assignee": "Assignee",
       "queue": "Queue",
       "topic": "Topic",
-      "project": "Project"
+      "project": "Project",
+      "due": "Due date",
+      "kind": "Type",
+      "epic": "Epic"
     },
     "fieldsLabel": "Task fields",
     "loadError": "Could not load the tasks.",
@@ -1662,7 +1666,13 @@
       "unblocked": "Unblocked",
       "linkAdded": "Link: {kind} {ref}",
       "linkRemoved": "Link removed: {kind} {ref}",
-      "moved": "Moved: {from} → {to}"
+      "moved": "Moved: {from} → {to}",
+      "due": "Due date: {date}",
+      "noDue": "Due date removed",
+      "toEpic": "Became an epic",
+      "toTask": "Became a task",
+      "epic": "Added to an epic",
+      "noEpic": "Taken out of its epic"
     },
     "queueDeleted": "a deleted queue",
     "comment": "Comment",
@@ -1933,6 +1943,46 @@
       "tasksOf": "Tasks of the article “{title}”",
       "noTasks": "The article is not linked to tasks.",
       "hiddenTasks": "More tasks in projects you are not in: {count}"
+    },
+    "kind": {
+      "task": "Task",
+      "epic": "Epic"
+    },
+    "due": {
+      "overdue": "Overdue {count} d",
+      "today": "Due today",
+      "tomorrow": "Due tomorrow",
+      "on": "due {date}",
+      "title": "Due date: {date}",
+      "clear": "Remove the due date",
+      "filter": "Due date",
+      "all": "Any due date",
+      "filterOverdue": "Overdue",
+      "filterSoon": "Due today or tomorrow",
+      "filterNone": "No due date"
+    },
+    "epic": {
+      "label": "Epic",
+      "of": " — the task's epic",
+      "title": "Epic: {name}",
+      "hidden": "Hidden epic",
+      "none": "No epic",
+      "progress": "{closed} of {total} closed",
+      "progressShort": "{closed}/{total}",
+      "subtasks": "Tasks of the epic",
+      "empty": "No tasks in the epic yet. Add the first one below or pick this epic in a task.",
+      "allClosed": "Every task of the epic is closed. Close the epic?",
+      "close": "Close the epic",
+      "closeConfirmTitle": "Close the epic",
+      "closeConfirm": "{count} tasks of the epic are still open. Close the epic? Its tasks stay as they are.",
+      "keepsKind": "An epic with tasks stays an epic: take its tasks out first.",
+      "addLabel": "New task of the epic",
+      "addPlaceholder": "Title of a new task of the epic",
+      "add": "Add",
+      "filter": "Epic",
+      "all": "All epics",
+      "outside": "Out of epics",
+      "epicsOnly": "Epics only"
     }
   },
   "notifications": {
@@ -1941,7 +1991,9 @@
       "message": "New message · #{number}",
       "queued": "New conversation in the queue · #{number}",
       "task": "Task {number} is assigned to you",
-      "unblocked": "Unblocked: {number} waits for nothing now"
+      "unblocked": "Unblocked: {number} waits for nothing now",
+      "dueSoon": "Due soon: {number}",
+      "overdue": "Overdue: {number}"
     },
     "test": {
       "title": "Tolkovo: test",

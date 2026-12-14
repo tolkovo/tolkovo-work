@@ -12,6 +12,8 @@ import { useMemberNames } from "../inbox/presence";
 import { useTopicMap } from "../inbox/topics";
 import { Menu, type MenuItem } from "../menu";
 import { isWaiting, TaskPriorityMark, WaitingPlate } from "./task-bits";
+import { DueChip } from "./task-due";
+import { EpicChip } from "./task-epic";
 import { useTaskTagMap } from "./task-tags";
 
 type TaskCardProps = {
@@ -100,6 +102,12 @@ export function TaskCard({ task, search, current, open, dragging, me, now, ageDa
       >
         {task.title}
       </Link>
+      {(task.epic || task.due_on) && (
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
+          <DueChip task={task} />
+          <EpicChip task={task} search={search} className="min-w-0" />
+        </span>
+      )}
       <span className="flex min-w-0 items-center gap-2 text-[12px] text-ink-3">
         <span
           title={assignee}

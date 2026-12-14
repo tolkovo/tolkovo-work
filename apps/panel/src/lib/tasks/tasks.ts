@@ -1,4 +1,4 @@
-import type { Task, TaskFilter, TaskPriority, TaskStatus, TaskUpdate } from "@tolkovo/api-client";
+import type { Task, TaskDue, TaskFilter, TaskPriority, TaskStatus, TaskUpdate } from "@tolkovo/api-client";
 
 /** The tasks section (ADR-0015, docs/04 §3.6): views of the list, kept in the URL. */
 
@@ -30,6 +30,10 @@ export type TasksSearch = {
   topic?: string;
   /** A tag id of tasks. */
   tag?: string;
+  /** An epic id or `none` (ADR-0023). */
+  epic?: string;
+  /** Overdue, due soon or without a due date (ADR-0023). */
+  due?: TaskDue;
   q?: string;
   /** Days back the flow metrics reach. */
   days?: FlowDays;
@@ -41,6 +45,8 @@ export type TasksSearch = {
 export function withoutFull({ full: _full, ...rest }: TasksSearch): TasksSearch {
   return rest;
 }
+
+export const TASK_DUE_FILTERS: readonly TaskDue[] = ["overdue", "soon", "none"];
 
 /** Periods of the flow metrics (ADR-0019, K3). */
 export const FLOW_DAYS = [30, 90] as const;
@@ -58,6 +64,8 @@ export function validateTasksSearch(search: Record<string, unknown>): TasksSearc
   if (typeof search.queue === "string" && /^(none|[0-9a-f-]{36})$/.test(search.queue)) out.queue = search.queue;
   if (typeof search.topic === "string" && /^(none|[0-9a-f-]{36})$/.test(search.topic)) out.topic = search.topic;
   if (typeof search.tag === "string" && /^[0-9a-f-]{36}$/.test(search.tag)) out.tag = search.tag;
+  if (typeof search.epic === "string" && /^(none|[0-9a-f-]{36})$/.test(search.epic)) out.epic = search.epic;
+  if (typeof search.due === "string" && (TASK_DUE_FILTERS as readonly string[]).includes(search.due)) out.due = search.due as TaskDue;
   if (typeof search.q === "string" && search.q.trim() !== "") out.q = search.q.slice(0, 100);
   const days = Number(search.days);
   if ((FLOW_DAYS as readonly number[]).includes(days)) out.days = days as FlowDays;
@@ -65,7 +73,7 @@ export function validateTasksSearch(search: Record<string, unknown>): TasksSearc
 }
 
 /** The API filter of a view, in the project shown (`projectId`) or in all of them. */
-export function taskFilter({ view = "mine", queue, topic, tag, blocked, q }: TasksSearch, projectId?: string): TaskFilter {
+export function taskFilter({ view = "mine", queue, topic, tag, blocked, epic, due, q }: TasksSearch, projectId?: string): TaskFilter {
   const filter: TaskFilter = projectId ? { project: projectId } : {};
   switch (view) {
     case "mine":
@@ -89,6 +97,8 @@ export function taskFilter({ view = "mine", queue, topic, tag, blocked, q }: Tas
   if (topic) filter.topic = topic;
   if (tag) filter.tag = tag;
   if (blocked) filter.blocked = true;
+  if (epic) filter.epic = epic;
+  if (due) filter.due = due;
   if (q) filter.q = q.trim();
   return filter;
 }

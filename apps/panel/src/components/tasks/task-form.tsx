@@ -1,4 +1,4 @@
-import type { Task, TaskPriority } from "@tolkovo/api-client";
+import type { Task, TaskKind, TaskPriority } from "@tolkovo/api-client";
 import { useCan, useCreateTask, useMembers, useTaskProjects, useTaskQueues, useTopics } from "@tolkovo/api-client/react";
 import { Button, Label, Select, cn } from "@tolkovo/ui";
 import { useId, useState, type FormEvent } from "react";
@@ -8,6 +8,7 @@ import { describeApiError } from "../../lib/api-errors";
 import { TASK_PRIORITIES } from "../../lib/tasks/tasks";
 import { FormMessage, TextField } from "../form/fields";
 import { control } from "./task-bits";
+import { useProjectEpics } from "./task-epic";
 import { AttachArea, useFileDrafts } from "./task-files";
 import { defaultProject, projectMembers, projectQueues, projectsForNewTask } from "./task-project";
 import { TaskTagsEditor } from "./task-tags";
@@ -19,6 +20,8 @@ type NewTaskFormProps = {
   conversationId?: string;
   /** The project picked at first (ADR-0022): the one the section shows. */
   projectId?: string | undefined;
+  /** The epic the task goes into at first (ADR-0023). */
+  epicId?: string | undefined;
   onDone: (task: Task) => void;
   onCancel: () => void;
 };
@@ -27,7 +30,7 @@ type NewTaskFormProps = {
  * A new task (ADR-0015): title, description, topic, queue, priority, assignee and tags. A task from a
  * conversation takes the conversation's topic and the topic's queue unless they are picked here.
  */
-export function NewTaskForm({ initial, conversationId, projectId, onDone, onCancel }: NewTaskFormProps) {
+export function NewTaskForm({ initial, conversationId, projectId, epicId, onDone, onCancel }: NewTaskFormProps) {
   const { t } = useTranslation();
   const create = useCreateTask();
   const { data: members } = useMembers();
@@ -42,9 +45,22 @@ export function NewTaskForm({ initial, conversationId, projectId, onDone, onCanc
   const [priority, setPriority] = useState<TaskPriority>("normal");
   const [assignee, setAssignee] = useState("");
   const [tags, setTags] = useState<string[]>([]);
+  const [due, setDue] = useState("");
+  const [kind, setKind] = useState<TaskKind>("task");
+  const [epic, setEpic] = useState(epicId ?? "");
   const [titleError, setTitleError] = useState<string | undefined>();
   const files = useFileDrafts();
-  const ids = { body: useId(), project: useId(), topic: useId(), queue: useId(), priority: useId(), assignee: useId() };
+  const ids = {
+    body: useId(),
+    project: useId(),
+    topic: useId(),
+    queue: useId(),
+    priority: useId(),
+    assignee: useId(),
+    due: useId(),
+    kind: useId(),
+    epic: useId(),
+  };
   const choices = projectsForNewTask(projects, useCan("tasks.manage"));
   // Without a pick the task goes to the topic's project, or to the default one; a conversation's
   // topic is known to the server only, so its queues are those of the default project here.
@@ -52,6 +68,8 @@ export function NewTaskForm({ initial, conversationId, projectId, onDone, onCanc
   const target = projects?.find((p) => p.id === (project || topicProject)) ?? defaultProject(projects);
   const queueChoices = projectQueues(queues, target?.id);
   const assignees = projectMembers(members, target);
+  // An epic is of the task's project; a task from a conversation goes to a project the server picks.
+  const epics = useProjectEpics(conversationId && !project ? undefined : target?.id);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -73,6 +91,8 @@ export function NewTaskForm({ initial, conversationId, projectId, onDone, onCanc
         ...(conversationId ? { conversation_id: conversationId } : {}),
         ...(files.ids.length > 0 ? { file_ids: files.ids } : {}),
         ...(tags.length > 0 ? { tag_ids: tags } : {}),
+        ...(due ? { due_on: due } : {}),
+        ...(kind === "epic" ? { kind } : epic ? { epic_id: epic } : {}),
       },
       { onSuccess: onDone },
     );
@@ -114,6 +134,7 @@ export function NewTaskForm({ initial, conversationId, projectId, onDone, onCanc
                 // A queue and an assignee belong to a project: the picks start over.
                 setQueue("");
                 setAssignee("");
+                setEpic("");
               }}
             >
               <option value="">{t(topic || conversationId ? "tasks.projectOfTopic" : "tasks.projectDefault")}</option>
@@ -170,6 +191,38 @@ export function NewTaskForm({ initial, conversationId, projectId, onDone, onCanc
             ))}
           </Select>
         </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={ids.due}>{t("tasks.fields.due")}</Label>
+          <input
+            id={ids.due}
+            type="date"
+            min="2000-01-01"
+            max="2100-12-31"
+            value={due}
+            onChange={(e) => setDue(e.currentTarget.value)}
+            className={cn(control, "h-9")}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={ids.kind}>{t("tasks.fields.kind")}</Label>
+          <Select id={ids.kind} value={kind} onChange={(e) => setKind(e.currentTarget.value as TaskKind)}>
+            <option value="task">{t("tasks.kind.task")}</option>
+            <option value="epic">{t("tasks.kind.epic")}</option>
+          </Select>
+        </div>
+        {kind === "task" && epics.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={ids.epic}>{t("tasks.fields.epic")}</Label>
+            <Select id={ids.epic} value={epic} onChange={(e) => setEpic(e.currentTarget.value)}>
+              <option value="">{t("tasks.epic.none")}</option>
+              {epics.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.ref} · {x.title}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
       </div>
       <div role="group" aria-labelledby="task-form-tags" className="flex flex-col gap-1.5">
         <span id="task-form-tags" className="text-[13px] font-medium">

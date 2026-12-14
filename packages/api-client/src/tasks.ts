@@ -35,6 +35,9 @@ type Schemas = components["schemas"];
 export type Task = Schemas["Task"];
 export type TaskStatus = Schemas["TaskStatus"];
 export type TaskPriority = Schemas["TaskPriority"];
+export type TaskKind = Schemas["TaskKind"];
+export type TaskEpic = Schemas["TaskEpic"];
+export type TaskDue = "overdue" | "soon" | "none";
 export type TaskButton = Schemas["TaskButton"];
 export type TaskPage = Schemas["TaskPage"];
 export type TaskBoard = Schemas["TaskBoard"];
@@ -83,6 +86,12 @@ export type TaskFilter = {
   tag?: string;
   blocked?: boolean;
   q?: string;
+  /** Only tasks or only epics (ADR-0023). */
+  kind?: TaskKind;
+  /** The subtasks of an epic (its id), or `none` for the tasks out of epics. */
+  epic?: string;
+  /** Overdue, due today or tomorrow, or without a due date; today is the workspace's. */
+  due?: TaskDue;
 };
 
 export async function fetchTasks(client: ApiClient, filter: TaskFilter, cursor?: string): Promise<TaskPage> {
@@ -91,7 +100,7 @@ export async function fetchTasks(client: ApiClient, filter: TaskFilter, cursor?:
 }
 
 /** Filter of the board (ADR-0019): the list's, without the state; `closed_days` bounds done. */
-export type TaskBoardFilter = Omit<TaskFilter, "state" | "status"> & { closed_days?: number; canceled?: boolean };
+export type TaskBoardFilter = Omit<TaskFilter, "state" | "status" | "kind"> & { closed_days?: number; canceled?: boolean };
 
 /** The whole board in one answer, a column by status, so the counts agree. */
 export async function fetchTaskBoard(client: ApiClient, filter: TaskBoardFilter): Promise<TaskBoard> {
