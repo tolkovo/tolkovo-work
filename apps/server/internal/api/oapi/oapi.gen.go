@@ -953,6 +953,7 @@ const (
 	TaskActivityKindMoved       TaskActivityKind = "moved"
 	TaskActivityKindPriority    TaskActivityKind = "priority"
 	TaskActivityKindQueue       TaskActivityKind = "queue"
+	TaskActivityKindStart       TaskActivityKind = "start"
 	TaskActivityKindStatus      TaskActivityKind = "status"
 	TaskActivityKindTags        TaskActivityKind = "tags"
 	TaskActivityKindTopic       TaskActivityKind = "topic"
@@ -992,6 +993,8 @@ func (e TaskActivityKind) Valid() bool {
 	case TaskActivityKindPriority:
 		return true
 	case TaskActivityKindQueue:
+		return true
+	case TaskActivityKindStart:
 		return true
 	case TaskActivityKindStatus:
 		return true
@@ -1479,6 +1482,24 @@ func (e GetTaskBoardParamsDue) Valid() bool {
 	case GetTaskBoardParamsDueOverdue:
 		return true
 	case GetTaskBoardParamsDueSoon:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetTaskTimelineParamsState.
+const (
+	GetTaskTimelineParamsStateAll  GetTaskTimelineParamsState = "all"
+	GetTaskTimelineParamsStateOpen GetTaskTimelineParamsState = "open"
+)
+
+// Valid indicates whether the value is a known member of the GetTaskTimelineParamsState enum.
+func (e GetTaskTimelineParamsState) Valid() bool {
+	switch e {
+	case GetTaskTimelineParamsStateAll:
+		return true
+	case GetTaskTimelineParamsStateOpen:
 		return true
 	default:
 		return false
@@ -3173,6 +3194,9 @@ type Task struct {
 	// Ref How people call the task: `CRM-41`.
 	Ref string `json:"ref"`
 
+	// StartOn The day work on the task starts (ADR-0024); the Gantt bar runs from it, or from `created_at`, to `due_on`.
+	StartOn *openapi_types.Date `json:"start_on"`
+
 	// Status `open`: new; `in_progress`: someone works on it; `review`: on the dev server, being checked;
 	// `verified`: checked, waits for production; `done`: in production; `canceled`: will not be done.
 	// `review` and `verified` are open statuses. Any status may follow any other.
@@ -3219,7 +3243,7 @@ type TaskActivity struct {
 	FilesRemoved *int `json:"files_removed,omitempty"`
 
 	// From The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`,
-	// a date `YYYY-MM-DD` on `due`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
+	// a date `YYYY-MM-DD` on `due` and `start`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
 	From *string          `json:"from,omitempty"`
 	Id   uuid.UUID        `json:"id"`
 	Kind TaskActivityKind `json:"kind"`
@@ -3399,6 +3423,9 @@ type TaskCreate struct {
 
 	// QueueId A queue of the task's project. Absent or `null` with a topic that has a task queue in that project — that queue.
 	QueueId *uuid.UUID `json:"queue_id,omitempty"`
+
+	// StartOn The day work starts, 2000-01-01 to 2100-12-31, not after `due_on` (ADR-0024).
+	StartOn *openapi_types.Date `json:"start_on,omitempty"`
 
 	// TagIds Tags of tasks (`GET /task-tags`), unique.
 	TagIds *[]uuid.UUID `json:"tag_ids,omitempty"`
@@ -3784,6 +3811,28 @@ type TaskTagInput struct {
 	Name string `json:"name"`
 }
 
+// TaskTimeline defines model for TaskTimeline.
+type TaskTimeline struct {
+	// Links The `blocks` links between tasks of `tasks`.
+	Links []TaskTimelineLink `json:"links"`
+	Tasks []Task             `json:"tasks"`
+
+	// Today Today in the workspace's time zone.
+	Today openapi_types.Date `json:"today"`
+
+	// Truncated More than 500 tasks touch the window; narrow it or the filters.
+	Truncated bool `json:"truncated"`
+}
+
+// TaskTimelineLink defines model for TaskTimelineLink.
+type TaskTimelineLink struct {
+	// From The task that blocks.
+	From uuid.UUID `json:"from"`
+
+	// To The task it blocks.
+	To uuid.UUID `json:"to"`
+}
+
 // TaskUpdate defines model for TaskUpdate.
 type TaskUpdate struct {
 	AssigneeId *uuid.UUID `json:"assignee_id"`
@@ -3803,6 +3852,9 @@ type TaskUpdate struct {
 	Kind     *TaskKind    `json:"kind,omitempty"`
 	Priority TaskPriority `json:"priority"`
 	QueueId  *uuid.UUID   `json:"queue_id"`
+
+	// StartOn Sets the start (ADR-0024), `YYYY-MM-DD`, not after the due date; `""` takes it off; absent keeps it.
+	StartOn *string `json:"start_on,omitempty"`
 
 	// Status `open`: new; `in_progress`: someone works on it; `review`: on the dev server, being checked;
 	// `verified`: checked, waits for production; `done`: in production; `canceled`: will not be done.
@@ -4566,6 +4618,45 @@ type GetTaskFlowParams struct {
 	Tag *uuid.UUID `form:"tag,omitempty" json:"tag,omitempty"`
 }
 
+// GetTaskTimelineParams defines parameters for GetTaskTimeline.
+type GetTaskTimelineParams struct {
+	// From The first day of the window.
+	From openapi_types.Date `form:"from" json:"from"`
+
+	// To The last day of the window.
+	To openapi_types.Date `form:"to" json:"to"`
+
+	// State `open` (by default) or `all`, which adds the closed tasks.
+	State *GetTaskTimelineParamsState `form:"state,omitempty" json:"state,omitempty"`
+
+	// Project A project of tasks (`GET /task-projects`); only its tasks.
+	Project *TaskProjectFilter `form:"project,omitempty" json:"project,omitempty"`
+
+	// Assignee `me`, `none` or a member id.
+	Assignee *string `form:"assignee,omitempty" json:"assignee,omitempty"`
+
+	// Queue `none` or a queue id.
+	Queue *string `form:"queue,omitempty" json:"queue,omitempty"`
+
+	// Topic `none` or a topic id.
+	Topic *string `form:"topic,omitempty" json:"topic,omitempty"`
+
+	// Tag A tag of tasks (`GET /task-tags`); only the tasks with it.
+	Tag *uuid.UUID `form:"tag,omitempty" json:"tag,omitempty"`
+
+	// Q Part of the title, or the task number in its project.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Blocked `true` only the blocked tasks, `false` only the others.
+	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
+
+	// Epic `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023).
+	Epic *TaskEpicFilter `form:"epic,omitempty" json:"epic,omitempty"`
+}
+
+// GetTaskTimelineParamsState defines parameters for GetTaskTimeline.
+type GetTaskTimelineParamsState string
+
 // ListWidgetMessagesParams defines parameters for ListWidgetMessages.
 type ListWidgetMessagesParams struct {
 	// Since `cursor` of the previous answer.
@@ -5283,6 +5374,9 @@ type ServerInterface interface {
 	// GetTaskSummary The caller's open tasks, for the menu
 	// (GET /tasks/summary)
 	GetTaskSummary(w http.ResponseWriter, r *http.Request)
+	// GetTaskTimeline The Gantt chart of tasks over a window of days (ADR-0024)
+	// (GET /tasks/timeline)
+	GetTaskTimeline(w http.ResponseWriter, r *http.Request, params GetTaskTimelineParams)
 	// DeleteTask Delete a task
 	// (DELETE /tasks/{id})
 	DeleteTask(w http.ResponseWriter, r *http.Request, id Id)
@@ -6261,6 +6355,12 @@ func (_ Unimplemented) GetTaskFlow(w http.ResponseWriter, r *http.Request, param
 // GetTaskSummary The caller's open tasks, for the menu
 // (GET /tasks/summary)
 func (_ Unimplemented) GetTaskSummary(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetTaskTimeline The Gantt chart of tasks over a window of days (ADR-0024)
+// (GET /tasks/timeline)
+func (_ Unimplemented) GetTaskTimeline(w http.ResponseWriter, r *http.Request, params GetTaskTimelineParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -10070,6 +10170,169 @@ func (siw *ServerInterfaceWrapper) GetTaskSummary(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetTaskTimeline operation middleware
+func (siw *ServerInterfaceWrapper) GetTaskTimeline(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetTaskTimelineParams
+
+	// ------------- Required query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "project" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "project", r.URL.Query(), &params.Project, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "project"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "project", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "assignee" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "assignee", r.URL.Query(), &params.Assignee, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "assignee"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "assignee", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "queue" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "queue", r.URL.Query(), &params.Queue, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "queue"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "queue", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "topic" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "topic", r.URL.Query(), &params.Topic, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "topic"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "topic", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tag" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tag", r.URL.Query(), &params.Tag, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tag"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tag", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "blocked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "blocked", r.URL.Query(), &params.Blocked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "epic" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "epic", r.URL.Query(), &params.Epic, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "epic"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "epic", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTaskTimeline(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // DeleteTask operation middleware
 func (siw *ServerInterfaceWrapper) DeleteTask(w http.ResponseWriter, r *http.Request) {
 
@@ -11368,6 +11631,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/tasks/board", wrapper.GetTaskBoard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/tasks/timeline", wrapper.GetTaskTimeline)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/tasks/flow", wrapper.GetTaskFlow)

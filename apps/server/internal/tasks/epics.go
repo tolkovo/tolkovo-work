@@ -61,6 +61,24 @@ func ParseDue(s string) (*time.Time, error) {
 	return &d, nil
 }
 
+// ParseStart reads the start of a task as ParseDue reads a due date
+// (ADR-0024).
+func ParseStart(s string) (*time.Time, error) {
+	d, err := ParseDue(s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: start date must be a day from 2000-01-01 to 2100-12-31 as YYYY-MM-DD", ErrInvalid)
+	}
+	return d, nil
+}
+
+// checkStart refuses a start after the due date.
+func checkStart(start, due *time.Time) error {
+	if start != nil && due != nil && start.After(*due) {
+		return fmt.Errorf("%w: the start may not be after the due date", ErrInvalid)
+	}
+	return nil
+}
+
 func validKind(k string) error {
 	if k != KindTask && k != KindEpic {
 		return fmt.Errorf("%w: kind must be task or epic", ErrInvalid)
@@ -267,13 +285,18 @@ func epicChanged(ctx context.Context, tx pgx.Tx, q *store.Queries, workspaceID u
 	return changed(ctx, tx, epic, actor, false)
 }
 
-// recordEpicChanges writes the feed lines of a new due date, kind or epic,
+// recordEpicChanges writes the feed lines of a new due date, start, kind or epic,
 // and tells the clients of the epics whose progress changed: the old and
 // the new epic of a task that moved between them, its epic when it closed
 // or opened.
 func (s *Service) recordEpicChanges(ctx context.Context, tx pgx.Tx, q *store.Queries, cur, row store.Task, actor *uuid.UUID) error {
 	if !sameDate(cur.DueOn, row.DueOn) {
 		if _, err := s.addActivity(ctx, q, row, actor, "due", nil, map[string]any{"from": dueText(cur.DueOn), "to": dueText(row.DueOn)}); err != nil {
+			return err
+		}
+	}
+	if !sameDate(cur.StartOn, row.StartOn) {
+		if _, err := s.addActivity(ctx, q, row, actor, "start", nil, map[string]any{"from": dueText(cur.StartOn), "to": dueText(row.StartOn)}); err != nil {
 			return err
 		}
 	}

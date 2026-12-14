@@ -251,6 +251,49 @@ func (s *server) GetTaskBoard(w http.ResponseWriter, r *http.Request, params oap
 	writeJSON(w, http.StatusOK, out)
 }
 
+// GetTaskTimeline implements GET /tasks/timeline.
+func (s *server) GetTaskTimeline(w http.ResponseWriter, r *http.Request, params oapi.GetTaskTimelineParams) {
+	p, ok := s.requirePrincipal(w, r, authz.TasksView)
+	if !ok {
+		return
+	}
+	sc, err := parseTaskScope(p.UserID, deref(params.Assignee), deref(params.Queue), deref(params.Topic))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	byEpic, epicID, err := epicFilter(deref(params.Epic))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if params.State != nil && !params.State.Valid() {
+		s.writeError(w, r, fmt.Errorf("%w: state is open or all", tasks.ErrInvalid))
+		return
+	}
+	tl, err := s.tasks.Timeline(r.Context(), p.WorkspaceID, tasks.TimelineFilter{
+		From: params.From.Time, To: params.To.Time, All: deref(params.State) == oapi.GetTaskTimelineParamsStateAll,
+		Viewer: tasks.ViewerOf(p), ProjectID: params.Project,
+		AssigneeID: sc.assigneeID, Unassigned: sc.unassigned, QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID,
+		NoTopic: sc.noTopic, TagID: params.Tag, Query: deref(params.Q), Blocked: params.Blocked, EpicID: epicID, NoEpic: byEpic && epicID == nil,
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	out := oapi.TaskTimeline{
+		Tasks: make([]oapi.Task, 0, len(tl.Tasks)), Links: make([]oapi.TaskTimelineLink, 0, len(tl.Links)),
+		Today: openapi_types.Date{Time: tl.Today}, Truncated: tl.Truncated,
+	}
+	for _, t := range tl.Tasks {
+		out.Tasks = append(out.Tasks, taskBody(t))
+	}
+	for _, l := range tl.Links {
+		out.Links = append(out.Links, oapi.TaskTimelineLink{From: l.From, To: l.To})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // GetTaskFlow implements GET /tasks/flow.
 func (s *server) GetTaskFlow(w http.ResponseWriter, r *http.Request, params oapi.GetTaskFlowParams) {
 	p, ok := s.requirePrincipal(w, r, authz.TasksView)
@@ -464,6 +507,14 @@ func (s *server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		in.DueOn = due
 	}
+	if req.StartOn != nil {
+		start, err := tasks.ParseStart(req.StartOn.Format(time.DateOnly))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		in.StartOn = start
+	}
 	t, err := s.tasks.Create(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), in)
 	if err == nil {
 		err = s.tasks.FillWaiting(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), &t)
@@ -528,7 +579,7 @@ func (s *server) UpdateTask(w http.ResponseWriter, r *http.Request, id oapi.Id) 
 	t, err := s.tasks.Update(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), id, tasks.Update{
 		Version: req.Version, Title: req.Title, Body: req.Body, Status: string(req.Status), Priority: string(req.Priority),
 		QueueID: req.QueueId, TopicID: req.TopicId, AssigneeID: req.AssigneeId, TagIDs: req.TagIds, BlockedReason: req.BlockedReason,
-		DueOn: req.DueOn, Kind: string(deref(req.Kind)), EpicID: req.EpicId,
+		DueOn: req.DueOn, StartOn: req.StartOn, Kind: string(deref(req.Kind)), EpicID: req.EpicId,
 	})
 	if err == nil {
 		err = s.tasks.FillWaiting(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), &t)
@@ -839,6 +890,9 @@ func taskBody(t tasks.Task) oapi.Task {
 	}
 	if t.DueOn != nil {
 		out.DueOn = &openapi_types.Date{Time: *t.DueOn}
+	}
+	if t.StartOn != nil {
+		out.StartOn = &openapi_types.Date{Time: *t.StartOn}
 	}
 	if e := t.Epic; e != nil {
 		out.Epic = &oapi.TaskEpic{Id: e.ID}

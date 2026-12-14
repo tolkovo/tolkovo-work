@@ -67,6 +67,9 @@ type Task struct {
 	// filled with the epic and the progress (fillViewed).
 	DueOn     *time.Time
 	DueInDays *int
+	// StartOn is the day work starts, at midnight UTC, nil for none: the
+	// bar of the Gantt chart runs from it (ADR-0024).
+	StartOn *time.Time
 	// Kind is KindTask or KindEpic. EpicID is the epic of a task, Epic how
 	// the viewer sees it; Progress counts the tasks of an epic.
 	Kind     string
@@ -95,8 +98,10 @@ type NewTask struct {
 	FileIDs []uuid.UUID
 	// TagIDs are tags of the workspace to put on the task.
 	TagIDs []uuid.UUID
-	// DueOn is the day it is due, nil for none (ParseDue).
-	DueOn *time.Time
+	// DueOn is the day it is due, nil for none (ParseDue); StartOn the day
+	// work starts, not after DueOn.
+	DueOn   *time.Time
+	StartOn *time.Time
 	// Kind is KindTask ("" too) or KindEpic; EpicID puts a task in an epic
 	// of its project.
 	Kind   string
@@ -208,6 +213,9 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if in.Kind == "" {
 		in.Kind = KindTask
 	}
+	if err := checkStart(in.StartOn, in.DueOn); err != nil {
+		return Task{}, err
+	}
 	if in.EpicID != nil {
 		if err := checkEpic(ctx, q, workspaceID, v, project.ID, *in.EpicID); err != nil {
 			return Task{}, err
@@ -220,7 +228,7 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	row, err := q.InsertTask(ctx, store.InsertTaskParams{
 		ID: id, WorkspaceID: workspaceID, ProjectID: project.ID, Number: n, QueueID: in.QueueID, TopicID: in.TopicID, Title: in.Title, Body: in.Body,
 		Priority: in.Priority, AssigneeID: in.AssigneeID, CreatedBy: actor, CreatedAt: s.now(),
-		DueOn: dateOf(in.DueOn), Kind: in.Kind, EpicID: in.EpicID,
+		DueOn: dateOf(in.DueOn), StartOn: dateOf(in.StartOn), Kind: in.Kind, EpicID: in.EpicID,
 	})
 	if err != nil {
 		return Task{}, err
@@ -505,7 +513,9 @@ type Update struct {
 	// keeps the mark, for clients that do not know it. Closing unblocks.
 	BlockedReason *string
 	// DueOn sets the due date, YYYY-MM-DD; "" takes it off and nil keeps it.
-	DueOn *string
+	// StartOn is the start in the same way; it may not be after the due date.
+	DueOn   *string
+	StartOn *string
 	// Kind turns the task into KindTask or KindEpic; "" keeps it.
 	Kind string
 	// EpicID puts the task in an epic of its project; "" takes it out of
@@ -516,19 +526,30 @@ type Update struct {
 // updateFields are the new due date, kind and epic of an update, read
 // against the stored task.
 type updateFields struct {
-	due  pgtype.Date
-	kind string
-	epic *uuid.UUID
+	due   pgtype.Date
+	start pgtype.Date
+	kind  string
+	epic  *uuid.UUID
 }
 
 func parseUpdateFields(cur store.Task, in Update) (updateFields, error) {
-	f := updateFields{due: cur.DueOn, kind: cur.Kind, epic: cur.EpicID}
+	f := updateFields{due: cur.DueOn, start: cur.StartOn, kind: cur.Kind, epic: cur.EpicID}
 	if in.DueOn != nil {
 		d, err := ParseDue(*in.DueOn)
 		if err != nil {
 			return f, err
 		}
 		f.due = dateOf(d)
+	}
+	if in.StartOn != nil {
+		d, err := ParseStart(*in.StartOn)
+		if err != nil {
+			return f, err
+		}
+		f.start = dateOf(d)
+	}
+	if err := checkStart(timeOf(f.start), timeOf(f.due)); err != nil {
+		return f, err
 	}
 	if in.Kind != "" {
 		if err := validKind(in.Kind); err != nil {
@@ -653,7 +674,7 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: in.QueueID, TopicID: in.TopicID, Title: title, Body: body, Status: in.Status, Priority: in.Priority,
 			AssigneeID: assignee, ClosedAt: closedAt, UpdatedAt: now, BlockedReason: blocked, ReviewFrom: reviewFrom,
-			DueOn: fields.due, Kind: fields.kind, EpicID: fields.epic,
+			DueOn: fields.due, StartOn: fields.start, Kind: fields.kind, EpicID: fields.epic,
 			WorkspaceID: workspaceID, ID: taskID,
 		})
 		if err != nil {
@@ -1129,7 +1150,7 @@ func taskFrom(r store.Task) Task {
 		ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, QueueID: r.QueueID, TopicID: r.TopicID, Title: r.Title, Body: r.Body, Status: r.Status, Priority: r.Priority,
 		AssigneeID: r.AssigneeID, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ClosedAt: r.ClosedAt,
 		StatusChangedAt: r.StatusChangedAt, BlockedReason: r.BlockedReason, Version: r.Version,
-		DueOn: timeOf(r.DueOn), Kind: r.Kind, EpicID: r.EpicID,
+		DueOn: timeOf(r.DueOn), StartOn: timeOf(r.StartOn), Kind: r.Kind, EpicID: r.EpicID,
 	}
 }
 

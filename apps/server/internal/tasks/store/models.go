@@ -35,6 +35,7 @@ type Task struct {
 	DueNotice       *string
 	Kind            string
 	EpicID          *uuid.UUID
+	StartOn         pgtype.Date
 }
 
 type TaskActivity struct {

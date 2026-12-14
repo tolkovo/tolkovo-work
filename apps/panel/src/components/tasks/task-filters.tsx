@@ -2,7 +2,7 @@ import type { TaskDue } from "@tolkovo/api-client";
 import { useTaskQueues, useTaskTags, useTopics } from "@tolkovo/api-client/react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Select, cn } from "@tolkovo/ui";
-import { ChartLine, LayoutList, Lock, Search, SquareKanban } from "lucide-react";
+import { ChartGantt, ChartLine, LayoutList, Lock, Search, SquareKanban } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -171,6 +171,7 @@ export function LayoutSwitch({ search, layout }: { search: TasksSearch; layout: 
   const options = [
     { id: "list", Icon: LayoutList },
     { id: "board", Icon: SquareKanban },
+    { id: "gantt", Icon: ChartGantt },
     { id: "flow", Icon: ChartLine },
   ] as const;
   return (

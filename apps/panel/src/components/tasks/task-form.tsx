@@ -46,6 +46,7 @@ export function NewTaskForm({ initial, conversationId, projectId, epicId, onDone
   const [assignee, setAssignee] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [due, setDue] = useState("");
+  const [start, setStart] = useState("");
   const [kind, setKind] = useState<TaskKind>("task");
   const [epic, setEpic] = useState(epicId ?? "");
   const [titleError, setTitleError] = useState<string | undefined>();
@@ -58,6 +59,7 @@ export function NewTaskForm({ initial, conversationId, projectId, epicId, onDone
     priority: useId(),
     assignee: useId(),
     due: useId(),
+    start: useId(),
     kind: useId(),
     epic: useId(),
   };
@@ -92,6 +94,7 @@ export function NewTaskForm({ initial, conversationId, projectId, epicId, onDone
         ...(files.ids.length > 0 ? { file_ids: files.ids } : {}),
         ...(tags.length > 0 ? { tag_ids: tags } : {}),
         ...(due ? { due_on: due } : {}),
+        ...(start ? { start_on: start } : {}),
         ...(kind === "epic" ? { kind } : epic ? { epic_id: epic } : {}),
       },
       { onSuccess: onDone },
@@ -192,11 +195,23 @@ export function NewTaskForm({ initial, conversationId, projectId, epicId, onDone
           </Select>
         </div>
         <div className="flex flex-col gap-1.5">
+          <Label htmlFor={ids.start}>{t("tasks.fields.start")}</Label>
+          <input
+            id={ids.start}
+            type="date"
+            min="2000-01-01"
+            max={due || "2100-12-31"}
+            value={start}
+            onChange={(e) => setStart(e.currentTarget.value)}
+            className={cn(control, "h-9")}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor={ids.due}>{t("tasks.fields.due")}</Label>
           <input
             id={ids.due}
             type="date"
-            min="2000-01-01"
+            min={start || "2000-01-01"}
             max="2100-12-31"
             value={due}
             onChange={(e) => setDue(e.currentTarget.value)}

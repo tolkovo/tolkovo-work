@@ -170,7 +170,7 @@ func (q *Queries) EpicsOf(ctx context.Context, arg EpicsOfParams) ([]EpicsOfRow,
 }
 
 const getEpicForShare = `-- name: GetEpicForShare :one
-SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id FROM tasks WHERE workspace_id = $1 AND id = $2 FOR SHARE
+SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id, start_on FROM tasks WHERE workspace_id = $1 AND id = $2 FOR SHARE
 `
 
 type GetEpicForShareParams struct {
@@ -207,6 +207,7 @@ func (q *Queries) GetEpicForShare(ctx context.Context, arg GetEpicForShareParams
 		&i.DueNotice,
 		&i.Kind,
 		&i.EpicID,
+		&i.StartOn,
 	)
 	return i, err
 }
@@ -227,7 +228,7 @@ func (q *Queries) SetDueNotice(ctx context.Context, arg SetDueNoticeParams) erro
 }
 
 const subtasks = `-- name: Subtasks :many
-SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id FROM tasks WHERE workspace_id = $1 AND epic_id = $2 ORDER BY id
+SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id, start_on FROM tasks WHERE workspace_id = $1 AND epic_id = $2 ORDER BY id
 `
 
 type SubtasksParams struct {
@@ -269,6 +270,7 @@ func (q *Queries) Subtasks(ctx context.Context, arg SubtasksParams) ([]Task, err
 			&i.DueNotice,
 			&i.Kind,
 			&i.EpicID,
+			&i.StartOn,
 		); err != nil {
 			return nil, err
 		}

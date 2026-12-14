@@ -2724,6 +2724,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The Gantt chart of tasks over a window of days (ADR-0024)
+         * @description Requires `tasks.view`. The tasks and epics with a due date whose bar, from `start_on`, or
+         *     the day of `created_at` (UTC) without it, to `due_on`, touches the window `from`…`to`
+         *     (at most 366 days), by due date then number, at most 500 (`truncated` when there were
+         *     more); and the `blocks` links between them. Open tasks only, unless `state=all`. The
+         *     filters are those of `GET /tasks/board`; `epic` keeps the epic as well as its tasks.
+         */
+        get: operations["getTaskTimeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/flow": {
         parameters: {
             query?: never;
@@ -4125,6 +4149,11 @@ export interface components {
              */
             due_on: string | null;
             /**
+             * Format: date
+             * @description The day work on the task starts (ADR-0024); the Gantt bar runs from it, or from `created_at`, to `due_on`.
+             */
+            start_on: string | null;
+            /**
              * @description Days from the workspace's today to `due_on`: negative when overdue, 0 today, 1 tomorrow.
              *     `null` for a closed task or one without a due date.
              */
@@ -4360,6 +4389,24 @@ export interface components {
             days: number;
             blocked: boolean;
         };
+        TaskTimeline: {
+            tasks: components["schemas"]["Task"][];
+            /** @description The `blocks` links between tasks of `tasks`. */
+            links: components["schemas"]["TaskTimelineLink"][];
+            /**
+             * Format: date
+             * @description Today in the workspace's time zone.
+             */
+            today: string;
+            /** @description More than 500 tasks touch the window; narrow it or the filters. */
+            truncated: boolean;
+        };
+        TaskTimelineLink: {
+            /** @description The task that blocks. */
+            from: string;
+            /** @description The task it blocks. */
+            to: string;
+        };
         TaskBoard: {
             /** @description Every status in the order of the path; `canceled` only when asked. */
             columns: components["schemas"]["TaskBoardColumn"][];
@@ -4420,6 +4467,11 @@ export interface components {
              * @description The day the task is due, 2000-01-01 to 2100-12-31; a past day makes it overdue at once.
              */
             due_on?: string | null;
+            /**
+             * Format: date
+             * @description The day work starts, 2000-01-01 to 2100-12-31, not after `due_on` (ADR-0024).
+             */
+            start_on?: string | null;
             kind?: components["schemas"]["TaskKind"];
             /** @description An epic of the task's project the caller sees, with fewer than 200 tasks; not for an epic. */
             epic_id?: string | null;
@@ -4443,6 +4495,8 @@ export interface components {
             blocked_reason?: string;
             /** @description Sets the due date, `YYYY-MM-DD`; `""` takes it off; absent keeps it. */
             due_on?: string;
+            /** @description Sets the start (ADR-0024), `YYYY-MM-DD`, not after the due date; `""` takes it off; absent keeps it. */
+            start_on?: string;
             /** @description Absent keeps it. An epic with tasks does not become a task (`409 epic_has_tasks`). */
             kind?: components["schemas"]["TaskKind"];
             /** @description Puts the task in an epic of its project the caller sees; `""` takes it out of its epic; absent keeps it. */
@@ -4471,12 +4525,12 @@ export interface components {
             id: string;
             actor_id: string | null;
             /** @enum {string} */
-            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved" | "due" | "epic" | "kind";
+            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved" | "due" | "epic" | "kind" | "start";
             /** @description The text of a comment; the reason of a blocked line. */
             body?: string;
             /**
              * @description The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`,
-             *     a date `YYYY-MM-DD` on `due`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
+             *     a date `YYYY-MM-DD` on `due` and `start`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
              */
             from?: string;
             /** @description The value a change moved to; empty for none. */
@@ -10171,6 +10225,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskBoard"];
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getTaskTimeline: {
+        parameters: {
+            query: {
+                /** @description The first day of the window. */
+                from: string;
+                /** @description The last day of the window. */
+                to: string;
+                /** @description `open` (by default) or `all`, which adds the closed tasks. */
+                state?: "open" | "all";
+                /** @description A project of tasks (`GET /task-projects`); only its tasks. */
+                project?: components["parameters"]["TaskProjectFilter"];
+                /** @description `me`, `none` or a member id. */
+                assignee?: string;
+                /** @description `none` or a queue id. */
+                queue?: string;
+                /** @description `none` or a topic id. */
+                topic?: string;
+                /** @description A tag of tasks (`GET /task-tags`); only the tasks with it. */
+                tag?: string;
+                /** @description Part of the title, or the task number in its project. */
+                q?: string;
+                /** @description `true` only the blocked tasks, `false` only the others. */
+                blocked?: boolean;
+                /** @description `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023). */
+                epic?: components["parameters"]["TaskEpicFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The chart. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskTimeline"];
                 };
             };
             400: components["responses"]["Invalid"];

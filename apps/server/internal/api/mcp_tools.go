@@ -67,9 +67,11 @@ func object(required []string, props map[string]any) map[string]any {
 }
 
 var (
-	dueProp  = map[string]any{"type": "string", "description": "The day the task is due, YYYY-MM-DD."}
-	kindProp = map[string]any{"type": "string", "enum": []string{tasks.KindTask, tasks.KindEpic}, "description": "task (the default) or epic."}
-	epicProp = map[string]any{"type": "string", "description": "The epic to put the task in, as ref (CRM-12); an epic of the same project."}
+	dueProp = map[string]any{"type": "string", "description": "The day the task is due, YYYY-MM-DD."}
+	// startProp is the start of the task's bar on the Gantt chart (ADR-0024).
+	startProp = map[string]any{"type": "string", "description": "The day work on the task starts, YYYY-MM-DD, not after the due date."}
+	kindProp  = map[string]any{"type": "string", "enum": []string{tasks.KindTask, tasks.KindEpic}, "description": "task (the default) or epic."}
+	epicProp  = map[string]any{"type": "string", "description": "The epic to put the task in, as ref (CRM-12); an epic of the same project."}
 )
 
 var mcpTools = []mcpTool{
@@ -148,6 +150,7 @@ var mcpTools = []mcpTool{
 			"kind epic makes an epic: a group of tasks of the project, which shows how many of them are closed.",
 		InputSchema: object([]string{"title"}, map[string]any{
 			"due_on":   dueProp,
+			"start_on": startProp,
 			"kind":     kindProp,
 			"epic":     epicProp,
 			"project":  projectProp,
@@ -170,6 +173,7 @@ var mcpTools = []mcpTool{
 			`"" takes the mark off. An epic becomes a task only when no task is in it.`,
 		InputSchema: object([]string{"number"}, map[string]any{
 			"due_on":         withDescription(dueProp, `The day the task is due, YYYY-MM-DD; "" takes it off.`),
+			"start_on":       withDescription(startProp, `The day work starts, YYYY-MM-DD, not after the due date; "" takes it off.`),
 			"kind":           kindProp,
 			"epic":           withDescription(epicProp, `The epic to put the task in, as ref (CRM-12); "" takes it out.`),
 			"number":         numberProp,
@@ -355,6 +359,7 @@ type mcpTask struct {
 	WaitingOn []string `json:"waiting_on,omitempty"`
 	Kind      string   `json:"kind"`
 	DueOn     string   `json:"due_on,omitempty"`
+	StartOn   string   `json:"start_on,omitempty"`
 	DueInDays *int     `json:"due_in_days,omitempty"` // negative: overdue
 	// Epic is the epic of a subtask ("hidden" for one the caller does not see).
 	Epic string `json:"epic,omitempty"`
@@ -477,6 +482,9 @@ func (n names) task(t tasks.Task, full bool) mcpTask {
 		Assignee: n.person(t.AssigneeID), CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt,
 		LinkedConversations: max(len(t.ConversationIDs), t.ConversationCount), Tags: make([]string, 0, len(t.TagIDs)),
 		BlockedReason: t.BlockedReason, Kind: t.Kind, DueInDays: t.DueInDays,
+	}
+	if t.StartOn != nil {
+		out.StartOn = t.StartOn.Format(time.DateOnly)
 	}
 	if t.DueOn != nil {
 		out.DueOn = t.DueOn.Format(time.DateOnly)
@@ -755,6 +763,7 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		Queue    string   `json:"queue"`
 		Tags     []string `json:"tags"`
 		DueOn    string   `json:"due_on"`
+		StartOn  string   `json:"start_on"`
 		Kind     string   `json:"kind"`
 		Epic     string   `json:"epic"`
 	}
@@ -784,13 +793,17 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 	if err != nil {
 		return nil, argErr("due_on must be a day, YYYY-MM-DD")
 	}
+	start, err := tasks.ParseStart(in.StartOn)
+	if err != nil {
+		return nil, argErr("start_on must be a day, YYYY-MM-DD")
+	}
 	epic, err := s.epicRef(r, p, in.Epic)
 	if err != nil {
 		return nil, err
 	}
 	t, err := s.tasks.Create(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), tasks.NewTask{
 		ProjectID: project, Title: in.Title, Body: in.Body, Priority: in.Priority, AssigneeID: assignee, QueueID: queue, TagIDs: tagIDs,
-		DueOn: due, Kind: in.Kind, EpicID: epic,
+		DueOn: due, StartOn: start, Kind: in.Kind, EpicID: epic,
 	})
 	if err != nil {
 		return nil, err
@@ -814,6 +827,7 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		Tags     *[]string `json:"tags"`
 		Blocked  *string   `json:"blocked_reason"`
 		DueOn    *string   `json:"due_on"`
+		StartOn  *string   `json:"start_on"`
 		Kind     string    `json:"kind"`
 		Epic     *string   `json:"epic"`
 	}
@@ -866,7 +880,7 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		up := tasks.Update{
 			Version: cur.Version, Title: cur.Title, Body: cur.Body, Status: cur.Status, Priority: cur.Priority,
 			QueueID: cur.QueueID, TopicID: cur.TopicID, AssigneeID: cur.AssigneeID, TagIDs: tagIDs, BlockedReason: in.Blocked,
-			DueOn: in.DueOn, Kind: in.Kind, EpicID: epic,
+			DueOn: in.DueOn, StartOn: in.StartOn, Kind: in.Kind, EpicID: epic,
 		}
 		if in.Title != nil {
 			up.Title = *in.Title

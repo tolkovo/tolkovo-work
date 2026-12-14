@@ -32,6 +32,7 @@ import {
   fetchTaskBoard,
   fetchTaskBoardSettings,
   fetchTaskFlow,
+  fetchTaskTimeline,
   fetchTaskColumn,
   fetchTaskDraft,
   fetchTaskQueues,
@@ -58,6 +59,8 @@ import {
   type TaskBoardFilter,
   type TaskBoardSettings,
   type TaskFlowFilter,
+  type TaskTimeline,
+  type TaskTimelineFilter,
   type TaskCreate,
   type TaskFilter,
   type TaskLinkKind,
@@ -94,6 +97,50 @@ export function useTaskBoard(filter: TaskBoardFilter, { enabled = true }: { enab
 export function useTaskFlow(filter: TaskFlowFilter) {
   const client = useApiClient();
   return useQuery({ queryKey: queryKeys.taskFlow(filter), queryFn: () => fetchTaskFlow(client, filter) });
+}
+
+/** The Gantt chart (ADR-0024): the tasks of a window of days and the blocks links among them. */
+export function useTaskTimeline(filter: TaskTimelineFilter, { enabled = true }: { enabled?: boolean } = {}) {
+  const client = useApiClient();
+  return useQuery({
+    queryKey: queryKeys.taskTimeline(filter),
+    queryFn: () => fetchTaskTimeline(client, filter),
+    enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Changes the dates of a task on the Gantt chart by PUT /tasks/{id}: the bar moves at once, and
+ * a failure (`409 task_conflict` among them) puts it back before the section refreshes.
+ */
+export function useMoveTimelineTask(filter: TaskTimelineFilter) {
+  const client = useApiClient();
+  const queryClient = useQueryClient();
+  const key = queryKeys.taskTimeline(filter);
+  return useMutation({
+    mutationFn: ({ task, body }: { task: Task; body: TaskUpdate }) => updateTask(client, task.id, body),
+    onMutate: async ({ task, body }) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const before = queryClient.getQueryData<TaskTimeline>(key);
+      if (before) {
+        const dated = (v: string | undefined, old: string | null) => (v === undefined ? old : v === "" ? null : v);
+        queryClient.setQueryData<TaskTimeline>(key, {
+          ...before,
+          tasks: before.tasks.map((t) =>
+            t.id === task.id ? { ...t, start_on: dated(body.start_on, t.start_on), due_on: dated(body.due_on, t.due_on) } : t,
+          ),
+        });
+      }
+      return { before };
+    },
+    onError: (_err, _args, ctx) => {
+      if (ctx?.before) queryClient.setQueryData(key, ctx.before);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasks });
+    },
+  });
 }
 
 export function useTaskBoardSettings({ enabled = true }: { enabled?: boolean } = {}) {

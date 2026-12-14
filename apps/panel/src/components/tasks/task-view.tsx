@@ -31,7 +31,7 @@ import { TaskPriorityMark, TaskStatusBadge, WaitingPlate, control } from "./task
 import { BlockDialog, BlockedNote } from "./task-block";
 import { TaskArticles } from "./task-articles";
 import { AttachArea, TaskFileList, useFileDrafts } from "./task-files";
-import { DueChip, DueField, formatDue } from "./task-due";
+import { DueChip, DueField, StartField, formatDue } from "./task-due";
 import { EpicBadge, EpicChip, EpicFields, Subtasks } from "./task-epic";
 import { DuplicateButton, TaskLinks } from "./task-links";
 import { MoveButton } from "./task-move";
@@ -212,7 +212,10 @@ function Fields({ task, disabled, onChange }: { task: Task; disabled: boolean; o
           </div>
         </div>
       )}
-      <DueField task={task} disabled={disabled} onChange={(due_on) => onChange({ due_on })} />
+      <div className="grid grid-cols-2 gap-2">
+        <StartField task={task} disabled={disabled} onChange={(start_on) => onChange({ start_on })} />
+        <DueField task={task} disabled={disabled} onChange={(due_on) => onChange({ due_on })} />
+      </div>
       <EpicFields task={task} disabled={disabled} onChange={onChange} />
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={ids.priority}>{t("tasks.fields.priority")}</Label>
@@ -566,6 +569,9 @@ function ActivityLine({ activity: a }: { activity: TaskActivity }) {
       break;
     case "due":
       text = a.to ? t("tasks.activity.due", { date: formatDue(a.to, i18n.language, true) }) : t("tasks.activity.noDue");
+      break;
+    case "start":
+      text = a.to ? t("tasks.activity.start", { date: formatDue(a.to, i18n.language, true) }) : t("tasks.activity.noStart");
       break;
     case "kind":
       text = t(a.to === "epic" ? "tasks.activity.toEpic" : "tasks.activity.toTask");
