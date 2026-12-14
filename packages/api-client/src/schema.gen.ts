@@ -2712,7 +2712,8 @@ export interface paths {
          * The board of tasks, a column by status (ADR-0019)
          * @description Requires `tasks.view`. One query for every column, so their counts agree. The filters
          *     are those of `GET /tasks`; `done` holds the tasks closed in the last `closed_days` days.
-         *     A task moves between columns by `PUT /tasks/{id}` with its new status.
+         *     A task moves between columns by `PUT /tasks/{id}` with its new status. Epics are not on
+         *     the board (ADR-0023).
          */
         get: operations["getTaskBoard"];
         put?: never;
@@ -2812,7 +2813,8 @@ export interface paths {
          *     since). Putting a task `in_progress` without an assignee gives it to the caller.
          *     Closing it (`done`, `canceled`) or reopening it writes a line in its conversations:
          *     `done` brings a waiting conversation back to its assignee with a reply to send
-         *     (`ConversationTasks.reply_draft`). A new assignee is notified. Requires `tasks.edit`.
+         *     (`ConversationTasks.reply_draft`). A new assignee is notified. A new due date, assignee or
+         *     reopening lets the due notices go again (ADR-0023). Requires `tasks.edit`.
          */
         put: operations["updateTask"];
         post?: never;
@@ -2997,8 +2999,9 @@ export interface paths {
          * Move the task to another project
          * @description Puts the task read at `version` (`409 task_conflict` when it changed) in another project
          *     under that project's next number. The old ref keeps opening it (`CRM-46` finds what is
-         *     `APP-19` now); conversations, links, comments, files, tags, status, priority and the block
-         *     stay. The queue must be of the target project; the assignee must work in it, unless
+         *     `APP-19` now); conversations, links, comments, files, tags, status, priority, the due date
+         *     and the block stay. A task leaves its epic; an epic with tasks does not move
+         *     (`409 epic_has_tasks`, ADR-0023). The queue must be of the target project; the assignee must work in it, unless
          *     `add_assignee_to_project` adds them, which needs `tasks.manage`. The caller must work in
          *     the target project or have `tasks.manage`. Requires `tasks.edit`.
          */
@@ -4116,6 +4119,43 @@ export interface components {
             files: components["schemas"]["TaskFile"][];
             /** @description Tags of tasks (`GET /task-tags`), in the order they were put on; in lists too. */
             tag_ids: string[];
+            /**
+             * Format: date
+             * @description The day the task is due (ADR-0023); it is overdue once that day is over in the workspace's time zone.
+             */
+            due_on: string | null;
+            /**
+             * @description Days from the workspace's today to `due_on`: negative when overdue, 0 today, 1 tomorrow.
+             *     `null` for a closed task or one without a due date.
+             */
+            due_in_days: number | null;
+            kind: components["schemas"]["TaskKind"];
+            /** @description The epic the task belongs to; `null` for none. */
+            epic: components["schemas"]["TaskEpic"] | null;
+            /** @description Of an epic, how many tasks it has and how many are closed, hidden ones too; `null` for a task. */
+            epic_progress: components["schemas"]["TaskEpicProgress"] | null;
+        };
+        /**
+         * @description `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
+         *     Epics are not on the board; their status is set by hand.
+         * @enum {string}
+         */
+        TaskKind: "task" | "epic";
+        TaskEpic: {
+            id: string;
+            /** @description `null` when the caller does not see the epic. */
+            ref: string | null;
+            /** @description `null` when the caller does not see the epic. */
+            title: string | null;
+        };
+        TaskEpicProgress: {
+            /** Format: int64 */
+            total: number;
+            /**
+             * Format: int64
+             * @description Done or canceled.
+             */
+            closed: number;
         };
         TaskBlocker: {
             id: string;
@@ -4375,6 +4415,14 @@ export interface components {
             file_ids?: string[];
             /** @description Tags of tasks (`GET /task-tags`), unique. */
             tag_ids?: string[];
+            /**
+             * Format: date
+             * @description The day the task is due, 2000-01-01 to 2100-12-31; a past day makes it overdue at once.
+             */
+            due_on?: string | null;
+            kind?: components["schemas"]["TaskKind"];
+            /** @description An epic of the task's project the caller sees, with fewer than 200 tasks; not for an epic. */
+            epic_id?: string | null;
         };
         TaskUpdate: {
             /** Format: int32 */
@@ -4393,6 +4441,12 @@ export interface components {
              *     keeps the mark. Closing the task unblocks it.
              */
             blocked_reason?: string;
+            /** @description Sets the due date, `YYYY-MM-DD`; `""` takes it off; absent keeps it. */
+            due_on?: string;
+            /** @description Absent keeps it. An epic with tasks does not become a task (`409 epic_has_tasks`). */
+            kind?: components["schemas"]["TaskKind"];
+            /** @description Puts the task in an epic of its project the caller sees; `""` takes it out of its epic; absent keeps it. */
+            epic_id?: string;
         };
         TaskSummary: {
             /**
@@ -4417,10 +4471,13 @@ export interface components {
             id: string;
             actor_id: string | null;
             /** @enum {string} */
-            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved";
+            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved" | "due" | "epic" | "kind";
             /** @description The text of a comment; the reason of a blocked line. */
             body?: string;
-            /** @description The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`); empty for none. */
+            /**
+             * @description The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`,
+             *     a date `YYYY-MM-DD` on `due`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
+             */
             from?: string;
             /** @description The value a change moved to; empty for none. */
             to?: string;
@@ -5815,7 +5872,8 @@ export interface components {
          *     is linked to this task already), `queue_exists` (a queue has this name),
          *     `project_exists` (a project has this name or key), `project_not_empty` (the project has
          *     tasks; archive it), `link_exists` (the two tasks are linked already), `link_loop` (the
-         *     tasks would wait for each other) or `tasks_disabled` (the section is turned off).
+         *     tasks would wait for each other), `epic_has_tasks` (an epic with tasks does not become
+         *     a task or move to another project) or `tasks_disabled` (the section is turned off).
          */
         TaskConflict: {
             headers: {
@@ -5874,6 +5932,13 @@ export interface components {
         Limit: number;
         /** @description A project of tasks (`GET /task-projects`); only its tasks. */
         TaskProjectFilter: string;
+        /** @description `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023). */
+        TaskEpicFilter: string;
+        /**
+         * @description `overdue`: open tasks past their due date; `soon`: open tasks due today or tomorrow;
+         *     `none`: tasks without a due date. Today is the workspace's, in its time zone (ADR-0023).
+         */
+        TaskDueFilter: "overdue" | "soon" | "none";
         /** @description How many days back closed tasks of the board reach, 1–90; 14 when absent. */
         ClosedDays: number;
         /**
@@ -9992,6 +10057,15 @@ export interface operations {
                 q?: string;
                 /** @description `true` only the blocked tasks, `false` only the others. */
                 blocked?: boolean;
+                /** @description Only tasks or only epics (ADR-0023); both when absent. */
+                kind?: components["schemas"]["TaskKind"];
+                /** @description `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023). */
+                epic?: components["parameters"]["TaskEpicFilter"];
+                /**
+                 * @description `overdue`: open tasks past their due date; `soon`: open tasks due today or tomorrow;
+                 *     `none`: tasks without a due date. Today is the workspace's, in its time zone (ADR-0023).
+                 */
+                due?: components["parameters"]["TaskDueFilter"];
                 /**
                  * @description `number` (newest first, the default) or `flow`: the order of a column of the board
                  *     (`GET /tasks/board`), which takes `status` and no `state`.
@@ -10072,6 +10146,13 @@ export interface operations {
                 q?: string;
                 /** @description `true` only the blocked tasks, `false` only the others. */
                 blocked?: boolean;
+                /** @description `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023). */
+                epic?: components["parameters"]["TaskEpicFilter"];
+                /**
+                 * @description `overdue`: open tasks past their due date; `soon`: open tasks due today or tomorrow;
+                 *     `none`: tasks without a due date. Today is the workspace's, in its time zone (ADR-0023).
+                 */
+                due?: components["parameters"]["TaskDueFilter"];
                 /** @description How many days back closed tasks of the board reach, 1–90; 14 when absent. */
                 closed_days?: components["parameters"]["ClosedDays"];
                 /** @description Adds the column of tasks canceled in the last `closed_days` days. */

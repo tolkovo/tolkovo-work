@@ -23,6 +23,8 @@ type InboxSyncOptions = {
   onTaskAssigned?: (task: Task) => void;
   /** Hears a task of the signed-in member that waits for nothing now (ADR-0022), freshly fetched. */
   onTaskUnblocked?: (task: Task) => void;
+  /** A task of the member is due today or tomorrow, or overdue (ADR-0023): once a task, from the server's job. */
+  onTaskDue?: (task: Task, notice: "due_soon" | "overdue") => void;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -32,7 +34,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
  * carry ids only, so a changed conversation is fetched once and patched into every cached list;
  * the counters and an open feed are refetched. Everything else is invalidated as before.
  */
-export function createInboxSync({ queryClient, api, batchMs = SYNC_BATCH_MS, onConversation, onTaskAssigned, onTaskUnblocked }: InboxSyncOptions) {
+export function createInboxSync({ queryClient, api, batchMs = SYNC_BATCH_MS, onConversation, onTaskAssigned, onTaskUnblocked, onTaskDue }: InboxSyncOptions) {
   const conversations = new Set<string>();
   /** Events of each conversation in the current batch, for onConversation. */
   const batchEvents = new Map<string, RealtimeEvent[]>();
@@ -167,6 +169,20 @@ export function createInboxSync({ queryClient, api, batchMs = SYNC_BATCH_MS, onC
         ) {
           void fetchTask(api, taskId).then(
             (task) => !stopped && task.assignee_id === me && task.waiting_on.length === 0 && onTaskUnblocked(task),
+            () => undefined,
+          );
+        }
+        const due = event.data.due_notice;
+        if (
+          onTaskDue &&
+          taskId &&
+          me &&
+          (due === "due_soon" || due === "overdue") &&
+          str(event.data.assignee_id) === me &&
+          Date.now() - Date.parse(event.ts) < STALE_EVENT_MS
+        ) {
+          void fetchTask(api, taskId).then(
+            (task) => !stopped && task.assignee_id === me && task.closed_at === null && onTaskDue(task, due),
             () => undefined,
           );
         }
