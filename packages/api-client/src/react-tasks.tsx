@@ -3,6 +3,16 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import type { ApiClient } from "./client";
 import {
   addTaskFiles,
+  addTaskLink,
+  closeTaskAsDuplicate,
+  moveTask,
+  fetchTaskArticles,
+  addTaskArticle,
+  removeTaskArticle,
+  fetchContactTasks,
+  fetchKBArticleTasks,
+  fetchTaskLinks,
+  removeTaskLink,
   commentTask,
   fetchTaskFileLink,
   removeTaskFile,
@@ -11,6 +21,10 @@ import {
   createTaskTag,
   deleteTask,
   deleteTaskQueue,
+  createTaskProject,
+  deleteTaskProject,
+  fetchTaskProjects,
+  updateTaskProject,
   deleteTaskTag,
   fetchConversationTasks,
   fetchTask,
@@ -18,6 +32,7 @@ import {
   fetchTaskBoard,
   fetchTaskBoardSettings,
   fetchTaskFlow,
+  fetchTaskTimeline,
   fetchTaskColumn,
   fetchTaskDraft,
   fetchTaskQueues,
@@ -44,10 +59,15 @@ import {
   type TaskBoardFilter,
   type TaskBoardSettings,
   type TaskFlowFilter,
+  type TaskTimeline,
+  type TaskTimelineFilter,
   type TaskCreate,
   type TaskFilter,
+  type TaskLinkKind,
   type TaskStatus,
   type TaskQueueInput,
+  type TaskProjectInput,
+  type TaskMoveInput,
   type TaskSettings,
   type TaskTagInput,
   type TaskUpdate,
@@ -77,6 +97,50 @@ export function useTaskBoard(filter: TaskBoardFilter, { enabled = true }: { enab
 export function useTaskFlow(filter: TaskFlowFilter) {
   const client = useApiClient();
   return useQuery({ queryKey: queryKeys.taskFlow(filter), queryFn: () => fetchTaskFlow(client, filter) });
+}
+
+/** The Gantt chart (ADR-0024): the tasks of a window of days and the blocks links among them. */
+export function useTaskTimeline(filter: TaskTimelineFilter, { enabled = true }: { enabled?: boolean } = {}) {
+  const client = useApiClient();
+  return useQuery({
+    queryKey: queryKeys.taskTimeline(filter),
+    queryFn: () => fetchTaskTimeline(client, filter),
+    enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Changes the dates of a task on the Gantt chart by PUT /tasks/{id}: the bar moves at once, and
+ * a failure (`409 task_conflict` among them) puts it back before the section refreshes.
+ */
+export function useMoveTimelineTask(filter: TaskTimelineFilter) {
+  const client = useApiClient();
+  const queryClient = useQueryClient();
+  const key = queryKeys.taskTimeline(filter);
+  return useMutation({
+    mutationFn: ({ task, body }: { task: Task; body: TaskUpdate }) => updateTask(client, task.id, body),
+    onMutate: async ({ task, body }) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const before = queryClient.getQueryData<TaskTimeline>(key);
+      if (before) {
+        const dated = (v: string | undefined, old: string | null) => (v === undefined ? old : v === "" ? null : v);
+        queryClient.setQueryData<TaskTimeline>(key, {
+          ...before,
+          tasks: before.tasks.map((t) =>
+            t.id === task.id ? { ...t, start_on: dated(body.start_on, t.start_on), due_on: dated(body.due_on, t.due_on) } : t,
+          ),
+        });
+      }
+      return { before };
+    },
+    onError: (_err, _args, ctx) => {
+      if (ctx?.before) queryClient.setQueryData(key, ctx.before);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasks });
+    },
+  });
 }
 
 export function useTaskBoardSettings({ enabled = true }: { enabled?: boolean } = {}) {
@@ -134,15 +198,53 @@ export function useTaskActivity(id: string) {
   return useQuery({ queryKey: queryKeys.taskActivity(id), queryFn: () => fetchTaskActivity(client, id) });
 }
 
+/** Links of a task to other tasks (ADR-0022). */
+export function useTaskLinks(id: string) {
+  const client = useApiClient();
+  return useQuery({ queryKey: queryKeys.taskLinks(id), queryFn: () => fetchTaskLinks(client, id) });
+}
+
+export function useTaskArticles(id: string) {
+  const client = useApiClient();
+  return useQuery({ queryKey: queryKeys.taskArticles(id), queryFn: () => fetchTaskArticles(client, id) });
+}
+
+export function useAddTaskArticle() {
+  return useTaskMutation((client, { taskId, articleId }: { taskId: string; articleId: string }) => addTaskArticle(client, taskId, articleId));
+}
+
+export function useRemoveTaskArticle() {
+  return useTaskMutation((client, { taskId, articleId }: { taskId: string; articleId: string }) => removeTaskArticle(client, taskId, articleId));
+}
+
+/** Tasks of a contact in every project (ADR-0022, P5); off while `enabled` is false. */
+export function useContactTasks(contactId: string, { enabled = true }: { enabled?: boolean } = {}) {
+  const client = useApiClient();
+  return useQuery({ queryKey: queryKeys.contactTasks(contactId), queryFn: () => fetchContactTasks(client, contactId), enabled });
+}
+
+/** Tasks an article of the knowledge base is linked to; off while `enabled` is false. */
+export function useKBArticleTasks(articleId: string, { enabled = true }: { enabled?: boolean } = {}) {
+  const client = useApiClient();
+  return useQuery({ queryKey: queryKeys.kbArticleTasks(articleId), queryFn: () => fetchKBArticleTasks(client, articleId), enabled });
+}
+
 /** Open tasks assigned to the caller, for the counter in the rail. */
 export function useTaskSummary({ enabled = true }: { enabled?: boolean } = {}) {
   const client = useApiClient();
   return useQuery({ queryKey: queryKeys.taskSummary, queryFn: () => fetchTaskSummary(client), enabled });
 }
 
+/** Queues of every project; a project's are those with its `project_id`. */
 export function useTaskQueues({ enabled = true }: { enabled?: boolean } = {}) {
   const client = useApiClient();
   return useQuery({ queryKey: queryKeys.taskQueues, queryFn: () => fetchTaskQueues(client), enabled });
+}
+
+/** Projects of tasks the member sees (ADR-0022), in the switcher's order. */
+export function useTaskProjects({ enabled = true }: { enabled?: boolean } = {}) {
+  const client = useApiClient();
+  return useQuery({ queryKey: queryKeys.taskProjects, queryFn: () => fetchTaskProjects(client), enabled, staleTime: 60_000 });
 }
 
 /** Tags of tasks, a list apart from the tags of conversations (useTags). */
@@ -248,6 +350,27 @@ export function useUnlinkTaskConversation() {
   );
 }
 
+export function useAddTaskLink() {
+  return useTaskMutation((client, { taskId, kind, task }: { taskId: string; kind: TaskLinkKind; task: string }) =>
+    addTaskLink(client, taskId, kind, task),
+  );
+}
+
+export function useRemoveTaskLink() {
+  return useTaskMutation((client, { taskId, otherId }: { taskId: string; otherId: string }) => removeTaskLink(client, taskId, otherId));
+}
+
+export function useCloseTaskAsDuplicate() {
+  return useTaskMutation((client, { taskId, original, version }: { taskId: string; original: string; version: number }) =>
+    closeTaskAsDuplicate(client, taskId, original, version),
+  );
+}
+
+/** Moves the task to another project (POST /tasks/{id}/move). */
+export function useMoveTaskToProject() {
+  return useTaskMutation((client, { taskId, ...body }: TaskMoveInput & { taskId: string }) => moveTask(client, taskId, body));
+}
+
 export function useCreateTaskQueue() {
   return useTaskMutation((client, body: TaskQueueInput) => createTaskQueue(client, body));
 }
@@ -258,6 +381,18 @@ export function useUpdateTaskQueue() {
 
 export function useDeleteTaskQueue() {
   return useTaskMutation((client, id: string) => deleteTaskQueue(client, id));
+}
+
+export function useCreateTaskProject() {
+  return useTaskMutation((client, body: TaskProjectInput) => createTaskProject(client, body));
+}
+
+export function useUpdateTaskProject() {
+  return useTaskMutation((client, { id, ...body }: TaskProjectInput & { id: string }) => updateTaskProject(client, id, body));
+}
+
+export function useDeleteTaskProject() {
+  return useTaskMutation((client, id: string) => deleteTaskProject(client, id));
 }
 
 export function useCreateTaskTag() {

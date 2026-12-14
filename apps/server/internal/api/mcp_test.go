@@ -120,7 +120,8 @@ func TestMCP_AgentWorksATask(t *testing.T) {
 		t.Fatalf("notification: %d %s", rec.Code, rec.Body)
 	}
 	if got := agent.tools(); !slices.Equal(got, []string{
-		"list_tasks", "get_task", "list_queues", "list_tags", "create_tag", "read_file", "create_task", "update_task", "attach_file", "comment_task",
+		"list_tasks", "get_task", "list_projects", "list_queues", "list_tags", "create_tag", "read_file", "create_task", "update_task", "attach_file", "comment_task",
+		"link_tasks", "move_task",
 	}) {
 		t.Fatalf("tools: %v", got)
 	}
@@ -237,7 +238,8 @@ func TestMCP_AgentWorksATask(t *testing.T) {
 		want string
 	}{
 		{"get_task", map[string]any{"number": 999}, "not found"},
-		{"get_task", map[string]any{"number": 0}, "task number"},
+		{"get_task", map[string]any{"number": 0}, "task ref"},
+		{"get_task", map[string]any{"number": "NOPE-1"}, "no such task"},
 		{"get_task", map[string]any{"number": 1, "extra": true}, "wrong arguments"},
 		{"update_task", map[string]any{"number": filed.Number, "status": "shipped"}, "status"},
 		{"update_task", map[string]any{"number": filed.Number, "assignee": "bob"}, "assignee"},
@@ -257,7 +259,7 @@ func TestMCP_ScopesAndProtocol(t *testing.T) {
 	in := setupInbox(t)
 	e, op := in.e, in.op
 	agent := &mcpAgent{t: t, c: e.client(), secret: issueToken(t, op, "reader", "tasks:read").Secret}
-	if got := agent.tools(); !slices.Equal(got, []string{"list_tasks", "get_task", "list_queues", "list_tags", "read_file"}) {
+	if got := agent.tools(); !slices.Equal(got, []string{"list_tasks", "get_task", "list_projects", "list_queues", "list_tags", "read_file"}) {
 		t.Fatalf("read tools: %v", got)
 	}
 	if msg := agent.call("create_task", map[string]any{"title": "x"}, nil); !strings.Contains(msg, "does not allow") {
@@ -324,4 +326,50 @@ func TestMCP_ScopesAndProtocol(t *testing.T) {
 	// A browser page of another site cannot drive it with a token either.
 	wantProblem(t, agent.c.do(http.MethodPost, "/api/v1/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"},
 		bearer(agent.secret), header("Origin", "https://evil.example")), http.StatusForbidden, "cross_origin")
+}
+
+// An agent sets due dates and groups tasks in an epic (ADR-0023).
+func TestMCP_DueDatesAndEpics(t *testing.T) {
+	in := setupInbox(t)
+	e, op := in.e, in.op
+	agent := &mcpAgent{t: t, c: e.client(), secret: issueToken(t, op, "Claude Code", "tasks:write").Secret}
+
+	var epic, sub mcpTask
+	if msg := agent.call("create_task", map[string]any{"title": "Оплата картой", "kind": "epic"}, &epic); msg != "" {
+		t.Fatalf("create epic: %s", msg)
+	}
+	if msg := agent.call("create_task", map[string]any{"title": "Форма карты", "epic": epic.Ref, "due_on": "2100-01-31", "assignee": "me"}, &sub); msg != "" {
+		t.Fatalf("create subtask: %s", msg)
+	}
+	if sub.Epic != epic.Ref || sub.DueOn != "2100-01-31" || sub.DueInDays == nil || *sub.DueInDays <= 0 || sub.Kind != "task" {
+		t.Fatalf("subtask: %+v", sub)
+	}
+	var got mcpTask
+	agent.call("get_task", map[string]any{"number": epic.Ref}, &got)
+	if got.Kind != "epic" || got.Progress == nil || got.Progress.Total != 1 || got.Progress.Closed != 0 {
+		t.Fatalf("epic: %+v", got)
+	}
+	var page struct{ Tasks []mcpTask }
+	agent.call("list_tasks", map[string]any{"epic": epic.Ref, "assignee": "anyone"}, &page)
+	if len(page.Tasks) != 1 || page.Tasks[0].Ref != sub.Ref {
+		t.Fatalf("by epic: %+v", page.Tasks)
+	}
+	// The start of the Gantt bar (ADR-0024), never after the due date.
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "2100-01-20"}, &got); msg != "" || got.StartOn != "2100-01-20" {
+		t.Fatalf("start: %s %+v", msg, got)
+	}
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "2100-02-01"}, nil); msg == "" {
+		t.Fatal("a start after the due date was taken")
+	}
+	// "" takes the dates and the epic off.
+	var cleared mcpTask
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "", "due_on": "", "epic": ""}, &cleared); msg != "" || cleared.DueOn != "" || cleared.StartOn != "" || cleared.Epic != "" {
+		t.Fatalf("cleared: %s %+v", msg, cleared)
+	}
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "due_on": "завтра"}, nil); msg == "" {
+		t.Fatal("a date in words was taken")
+	}
+	if msg := agent.call("create_task", map[string]any{"title": "x", "epic": sub.Ref}, nil); msg == "" {
+		t.Fatal("a task was taken as an epic")
+	}
 }

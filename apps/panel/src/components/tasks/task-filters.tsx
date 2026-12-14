@@ -1,12 +1,15 @@
+import type { TaskDue } from "@tolkovo/api-client";
 import { useTaskQueues, useTaskTags, useTopics } from "@tolkovo/api-client/react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Select, cn } from "@tolkovo/ui";
-import { ChartLine, LayoutList, Lock, Search, SquareKanban } from "lucide-react";
+import { ChartGantt, ChartLine, LayoutList, Lock, Search, SquareKanban } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { storeTasksLayout } from "../../lib/preferences";
-import type { TaskLayout, TasksSearch } from "../../lib/tasks/tasks";
+import { TASK_DUE_FILTERS, type TaskLayout, type TasksSearch } from "../../lib/tasks/tasks";
+import { useProjectEpics } from "./task-epic";
+import { useCurrentTaskProject } from "./task-project";
 
 /**
  * The filters the list and the board share: search, queue, topic and tag, kept in the URL.
@@ -31,6 +34,11 @@ export function TaskFilters({
   const queueId = useId();
   const topicId = useId();
   const tagId = useId();
+  const dueId = useId();
+  const epicId = useId();
+  // The epic filter offers the open epics of the project shown, or of every project (ADR-0023).
+  const projectId = useCurrentTaskProject()?.id;
+  const epics = useProjectEpics(facetsOnly ? undefined : (projectId ?? ""));
   const searchId = useId();
   const [query, setQuery] = useState(search.q ?? "");
   // The search goes to the URL after a pause in typing, so every letter is not a request.
@@ -107,6 +115,38 @@ export function TaskFilters({
         </div>
       )}
       <div className={cn("min-w-0", facetsOnly && "hidden")}>
+        <label htmlFor={dueId} className="sr-only">
+          {t("tasks.due.filter")}
+        </label>
+        <Select id={dueId} value={search.due ?? ""} onChange={(e) => set({ due: (e.currentTarget.value || undefined) as TaskDue | undefined })}>
+          <option value="">{t("tasks.due.all")}</option>
+          {TASK_DUE_FILTERS.map((d) => (
+            <option key={d} value={d}>
+              {t(`tasks.due.filter${d === "overdue" ? "Overdue" : d === "soon" ? "Soon" : "None"}`)}
+            </option>
+          ))}
+        </Select>
+      </div>
+      {(epics.length > 0 || search.epic) && (
+        <div className={cn("min-w-0", facetsOnly && "hidden")}>
+          <label htmlFor={epicId} className="sr-only">
+            {t("tasks.epic.filter")}
+          </label>
+          <Select id={epicId} value={search.epic ?? ""} onChange={(e) => set({ epic: e.currentTarget.value || undefined })}>
+            <option value="">{t("tasks.epic.all")}</option>
+            {epics.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.ref} · {x.title}
+              </option>
+            ))}
+            {search.epic && search.epic !== "none" && !epics.some((x) => x.id === search.epic) && (
+              <option value={search.epic}>{t("tasks.epic.hidden")}</option>
+            )}
+            <option value="none">{t("tasks.epic.outside")}</option>
+          </Select>
+        </div>
+      )}
+      <div className={cn("min-w-0", facetsOnly && "hidden")}>
         <button
           type="button"
           aria-pressed={search.blocked === true}
@@ -131,6 +171,7 @@ export function LayoutSwitch({ search, layout }: { search: TasksSearch; layout: 
   const options = [
     { id: "list", Icon: LayoutList },
     { id: "board", Icon: SquareKanban },
+    { id: "gantt", Icon: ChartGantt },
     { id: "flow", Icon: ChartLine },
   ] as const;
   return (

@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 
 import type { ApiClient } from "./client";
 import type { ConversationFilter } from "./endpoints";
-import type { TaskBoardFilter, TaskFilter, TaskFlowFilter } from "./tasks";
+import type { TaskBoardFilter, TaskFilter, TaskFlowFilter, TaskTimelineFilter } from "./tasks";
 
 // The API client of the app and the keys of the Query cache, shared by every hook module
 // (react.tsx re-exports them).
@@ -67,10 +67,17 @@ export const queryKeys = {
   taskBoard: (filter: TaskBoardFilter) => ["tasks", "board", filter] as const,
   taskBoardSettings: ["tasks", "board-settings"] as const,
   taskFlow: (filter: TaskFlowFilter) => ["tasks", "flow", filter] as const,
+  taskTimeline: (filter: TaskTimelineFilter) => ["tasks", "timeline", filter] as const,
   task: (id: string) => ["tasks", "detail", id] as const,
   taskActivity: (id: string) => ["tasks", "activity", id] as const,
+  taskLinks: (id: string) => ["tasks", "links", id] as const,
+  taskArticles: (id: string) => ["tasks", "articles", id] as const,
+  contactTasks: (id: string) => ["tasks", "contact", id] as const,
+  kbArticleTasks: (id: string) => ["tasks", "kb-article", id] as const,
   taskSummary: ["tasks", "summary"] as const,
   taskQueues: ["tasks", "queues"] as const,
+  /** Under the tasks root: task.changed and task.project_changed both refresh them. */
+  taskProjects: ["tasks", "projects"] as const,
   taskTags: ["tasks", "tags"] as const,
   taskSettings: ["tasks", "settings"] as const,
   taskTelegramBot: ["tasks", "telegram-bot"] as const,

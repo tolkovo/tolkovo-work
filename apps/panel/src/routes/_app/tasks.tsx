@@ -10,12 +10,16 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { cn } from "@tolkovo/ui";
 import { useTranslation } from "react-i18next";
 
+import { useTaskProjects } from "@tolkovo/api-client/react";
+
 import { TaskBoard } from "../../components/tasks/task-board";
+import { TaskProjectContext, projectByKey } from "../../components/tasks/task-project";
 import { TaskList } from "../../components/tasks/task-list";
 import {
   TASK_PANEL_DEFAULT_WIDTH,
@@ -28,6 +32,7 @@ import { validateTasksSearch, withoutFull, type TasksSearch } from "../../lib/ta
 
 // The flow metrics load with their tab: most visits never open them.
 const TaskFlowView = lazy(() => import("../../components/tasks/task-flow"));
+const TaskGanttView = lazy(() => import("../../components/tasks/task-gantt"));
 
 export const Route = createFileRoute("/_app/tasks")({
   validateSearch: validateTasksSearch,
@@ -41,13 +46,37 @@ export const Route = createFileRoute("/_app/tasks")({
  */
 function TasksLayout() {
   const all = Route.useSearch();
+  const projects = useTaskProjects();
+  // The URL names the project by its key: the lists wait for the projects rather than show all first.
+  if (all.project && projects.isPending) return null;
+  return (
+    <TaskProjectContext.Provider value={projectByKey(projects.data, all.project)}>
+      <TasksSections all={all} />
+    </TaskProjectContext.Provider>
+  );
+}
+
+function TasksSections({ all }: { all: TasksSearch }) {
   // Links and filters never carry `full`: it belongs to the task open over the board only.
   const search = useMemo(() => withoutFull(all), [all]);
   const { taskId } = useParams({ strict: false });
   const matchRoute = useMatchRoute();
   const open = Boolean(taskId) || Boolean(matchRoute({ to: "/tasks/new" }));
   const layout = search.layout ?? readStoredTasksLayout();
-  if (layout === "board") return <BoardLayout search={search} full={all.full === true} open={open} taskId={taskId} />;
+  if (layout === "board")
+    return (
+      <BoardLayout search={search} full={all.full === true} open={open} taskId={taskId}>
+        <TaskBoard search={search} openId={taskId} />
+      </BoardLayout>
+    );
+  if (layout === "gantt")
+    return (
+      <BoardLayout search={search} full={all.full === true} open={open} taskId={taskId}>
+        <Suspense fallback={null}>
+          <TaskGanttView search={search} openId={taskId} />
+        </Suspense>
+      </BoardLayout>
+    );
   if (layout === "flow")
     return (
       <div className="flex h-full min-h-0 min-w-0">
@@ -71,11 +100,13 @@ function BoardLayout({
   full,
   open,
   taskId,
+  children,
 }: {
   search: TasksSearch;
   full: boolean;
   open: boolean;
   taskId: string | undefined;
+  children: ReactNode;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -95,7 +126,7 @@ function BoardLayout({
   return (
     <div ref={frame} className="relative flex h-full min-h-0 min-w-0 overflow-clip">
       <div inert={fullPage} className={cn("flex min-h-0 min-w-0 flex-1", fullPage && "invisible")}>
-        <TaskBoard search={board} openId={taskId} />
+        {children}
       </div>
       {open && (
         <aside
