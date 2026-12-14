@@ -551,7 +551,7 @@ func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemb
 }
 
 const taskVisible = `-- name: TaskVisible :one
-SELECT task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $1::uuid, $2::boolean)::boolean AS visible
+SELECT task_visible(t.workspace_id, t.project_id, t.id, t.created_by, $1::uuid, $2::boolean)::boolean AS visible
 FROM tasks t WHERE t.workspace_id = $3 AND t.id = $4
 `
 

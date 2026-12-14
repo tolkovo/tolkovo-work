@@ -457,8 +457,8 @@ type TaskMessageArgs struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 	TaskID      uuid.UUID `json:"task_id"`
 	UserID      uuid.UUID `json:"user_id"`
-	// About is tasks.NoticeAssigned, tasks.NoticeQueued, tasks.NoticeUnblocked,
-	// tasks.NoticeDueSoon or tasks.NoticeOverdue.
+	// About is a tasks.Notice* kind: assigned, queued, unblocked, due soon,
+	// overdue, or a role given, review or returned (ADR-0025).
 	About string `json:"about"`
 }
 
@@ -574,34 +574,43 @@ func taskMessage(locale, kind string, t tasks.Task, panel string) string {
 	if ref == "" {
 		ref = fmt.Sprintf("#%d", t.Number)
 	}
+	en := locale == "en"
 	var head string
-	switch {
-	case locale == "en" && kind == tasks.NoticeQueued:
-		head = "New task in the queue: " + ref
-	case locale == "en" && kind == tasks.NoticeUnblocked:
-		head = "Unblocked: " + ref + " waits for nothing now"
-	case locale == "en" && kind == tasks.NoticeDueSoon:
-		head = "Due " + dueDay(t) + ": " + ref
-	case locale == "en" && kind == tasks.NoticeOverdue:
-		head = "Overdue since " + dueDay(t) + ": " + ref
-	case locale == "en":
-		head = "Task " + ref + " is assigned to you"
-	case kind == tasks.NoticeQueued:
-		head = "Новая задача в очереди: " + ref
-	case kind == tasks.NoticeUnblocked:
-		head = "Блокировка снята: " + ref + " больше ничего не ждёт"
-	case kind == tasks.NoticeDueSoon:
-		head = "Срок " + dueDay(t) + ": " + ref
-	case kind == tasks.NoticeOverdue:
-		head = "Просрочена с " + dueDay(t) + ": " + ref
+	switch kind {
+	case tasks.NoticeQueued:
+		head = pick(en, "New task in the queue: "+ref, "Новая задача в очереди: "+ref)
+	case tasks.NoticeUnblocked:
+		head = pick(en, "Unblocked: "+ref+" waits for nothing now", "Блокировка снята: "+ref+" больше ничего не ждёт")
+	case tasks.NoticeDueSoon:
+		head = pick(en, "Due "+dueDay(t)+": "+ref, "Срок "+dueDay(t)+": "+ref)
+	case tasks.NoticeOverdue:
+		head = pick(en, "Overdue since "+dueDay(t)+": "+ref, "Просрочена с "+dueDay(t)+": "+ref)
+	case tasks.NoticeReporter:
+		head = pick(en, "You are a reporter of "+ref, "Вы постановщик задачи "+ref)
+	case tasks.NoticeTester:
+		head = pick(en, "You test "+ref, "Вы тестировщик задачи "+ref)
+	case tasks.NoticeResponsible:
+		head = pick(en, "You are responsible for "+ref, "Вы ответственный за задачу "+ref)
+	case tasks.NoticeReview:
+		head = pick(en, "Your check: "+ref+" is in review", "Ваша проверка: "+ref+" на проверке")
+	case tasks.NoticeReturned:
+		head = pick(en, "Back in progress: "+ref, "Вернулась в работу: "+ref)
 	default:
-		head = "Вам назначена задача " + ref
+		head = pick(en, "Task "+ref+" is assigned to you", "Вам назначена задача "+ref)
 	}
 	text := head + "\n" + t.Title
 	if panel != "" {
 		text += "\n" + panel + "/tasks/" + t.ID.String()
 	}
 	return text
+}
+
+// pick is the English or the Russian text.
+func pick(en bool, english, russian string) string {
+	if en {
+		return english
+	}
+	return russian
 }
 
 // dueDay is a task's due date as a message shows it, 15.12.2026.

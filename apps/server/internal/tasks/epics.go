@@ -159,6 +159,9 @@ func (s *Service) fillViewed(ctx context.Context, q *store.Queries, workspaceID 
 	if err := fillEpics(ctx, q, workspaceID, v, items); err != nil {
 		return err
 	}
+	if err := fillPeople(ctx, q, workspaceID, items); err != nil {
+		return err
+	}
 	now, err := s.localNow(ctx, q, workspaceID)
 	if err != nil {
 		return err

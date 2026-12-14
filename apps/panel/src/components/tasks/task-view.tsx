@@ -579,6 +579,14 @@ function ActivityLine({ activity: a }: { activity: TaskActivity }) {
     case "epic":
       text = a.to ? t("tasks.activity.epic") : t("tasks.activity.noEpic");
       break;
+    case "people": {
+      const role = a.role ? t(`tasks.role.${a.role}`) : "";
+      const parts = [];
+      if (a.people_added?.length) parts.push(t("tasks.activity.peopleAdded", { role, names: a.people_added.map(member).join(", ") }));
+      if (a.people_removed?.length) parts.push(t("tasks.activity.peopleRemoved", { role, names: a.people_removed.map(member).join(", ") }));
+      text = parts.join("; ");
+      break;
+    }
     default:
       text = "";
   }

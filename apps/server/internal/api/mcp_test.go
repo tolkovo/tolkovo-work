@@ -174,11 +174,11 @@ func TestMCP_AgentWorksATask(t *testing.T) {
 		if a.Kind == "comment" && (a.Text != "Исправлено в fix/export" || a.By == nil || !a.By.You) {
 			t.Fatalf("comment line: %+v", a)
 		}
-		if a.Kind == "assignee" && a.To != "User operator-home" {
-			t.Fatalf("assignee line names the member: %+v", a)
+		if a.Kind == "people" && (a.Role != "assignee" || !slices.Equal(a.Added, []string{"User operator-home"}) || len(a.Removed) != 0) {
+			t.Fatalf("people line names the member: %+v", a)
 		}
 	}
-	if got := strings.Join(kinds, ","); got != "created,assignee,status,comment,blocked,unblocked,status" {
+	if got := strings.Join(kinds, ","); got != "created,people,status,comment,blocked,unblocked,status" {
 		t.Fatalf("feed: %s", got)
 	}
 	// Done by the member, in the REST API too.

@@ -2834,11 +2834,12 @@ export interface paths {
         /**
          * Change a task
          * @description The whole changeable state, read at `version` (`409 task_conflict` when it changed
-         *     since). Putting a task `in_progress` without an assignee gives it to the caller.
+         *     since). Putting a task `in_progress` without an assignee makes the caller its assignee.
          *     Closing it (`done`, `canceled`) or reopening it writes a line in its conversations:
          *     `done` brings a waiting conversation back to its assignee with a reply to send
-         *     (`ConversationTasks.reply_draft`). A new assignee is notified. A new due date, assignee or
-         *     reopening lets the due notices go again (ADR-0023). Requires `tasks.edit`.
+         *     (`ConversationTasks.reply_draft`). A person given a role is notified, and so are those
+         *     whose turn comes with the status (ADR-0025). A new due date, assignee or reopening lets
+         *     the due notices go again (ADR-0023). Requires `tasks.edit`.
          */
         put: operations["updateTask"];
         post?: never;
@@ -3025,8 +3026,9 @@ export interface paths {
          *     under that project's next number. The old ref keeps opening it (`CRM-46` finds what is
          *     `APP-19` now); conversations, links, comments, files, tags, status, priority, the due date
          *     and the block stay. A task leaves its epic; an epic with tasks does not move
-         *     (`409 epic_has_tasks`, ADR-0023). The queue must be of the target project; the assignee must work in it, unless
-         *     `add_assignee_to_project` adds them, which needs `tasks.manage`. The caller must work in
+         *     (`409 epic_has_tasks`, ADR-0023). The queue must be of the target project; a closed target project must have the
+         *     assignee and every person of the task (ADR-0025), unless `add_assignee_to_project` adds them,
+         *     which needs `tasks.manage`. The caller must work in
          *     the target project or have `tasks.manage`. Requires `tasks.edit`.
          */
         post: operations["moveTask"];
@@ -4112,6 +4114,10 @@ export interface components {
             body: string;
             status: components["schemas"]["TaskStatus"];
             priority: components["schemas"]["TaskPriority"];
+            /**
+             * @deprecated
+             * @description The first of `people.assignee`, `null` when it is empty; it goes away (ADR-0025).
+             */
             assignee_id: string | null;
             /** @description `null` when the author is no longer a member, or the AI bot created the task from a conversation (ADR-0018). */
             created_by: string | null;
@@ -4163,6 +4169,32 @@ export interface components {
             epic: components["schemas"]["TaskEpic"] | null;
             /** @description Of an epic, how many tasks it has and how many are closed, hidden ones too; `null` for a task. */
             epic_progress: components["schemas"]["TaskEpicProgress"] | null;
+            people: components["schemas"]["TaskPeople"];
+            /** @description Whose turn it is by the status (ADR-0025); empty for a closed task. */
+            turn: string[];
+        };
+        /**
+         * @description A role of a person on a task (ADR-0025): `reporter` set the task and checks it when it has
+         *     no testers, `assignee` does it, `tester` checks it in review, `responsible` answers for it.
+         * @enum {string}
+         */
+        TaskRole: "reporter" | "assignee" | "tester" | "responsible";
+        /** @description The people of the task by role, in the order they were added; up to 10 in a role. */
+        TaskPeople: {
+            reporter: string[];
+            assignee: string[];
+            tester: string[];
+            responsible: string[];
+        };
+        /**
+         * @description Replaces the people of the roles given, active members, unique, up to 10 in a role; an absent
+         *     role keeps its people. In a closed project they are its members (ADR-0025).
+         */
+        TaskPeopleChange: {
+            reporter?: string[];
+            assignee?: string[];
+            tester?: string[];
+            responsible?: string[];
         };
         /**
          * @description `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
@@ -4272,7 +4304,7 @@ export interface components {
             queue_id: string | null;
             /** @description The assignee in the target project; `null` for none. */
             assignee_id: string | null;
-            /** @description Adds an assignee who is not a member to the target project; needs `tasks.manage`. */
+            /** @description Adds the assignee and the people of the task who are not members to the target project; needs `tasks.manage`. */
             add_assignee_to_project?: boolean;
             /**
              * Format: int32
@@ -4455,7 +4487,13 @@ export interface components {
             /** @description Absent or `null` for a task from a conversation — the conversation's topic. */
             topic_id?: string | null;
             priority?: components["schemas"]["TaskPriority"];
+            /**
+             * @deprecated
+             * @description The one assignee; not together with `people.assignee`.
+             */
             assignee_id?: string | null;
+            /** @description The people of the task; the reporter is the caller when `reporter` is absent. */
+            people?: components["schemas"]["TaskPeopleChange"];
             /** @description The conversation the task is created from. */
             conversation_id?: string | null;
             /** @description Uploaded files (`POST /task-files`) for the description. */
@@ -4485,7 +4523,14 @@ export interface components {
             priority: components["schemas"]["TaskPriority"];
             queue_id: string | null;
             topic_id: string | null;
+            /**
+             * @deprecated
+             * @description The task's `assignee_id` as read keeps the assignees; another value replaces them with
+             *     this one, or takes them all off with `null`, and is an error together with `people.assignee`.
+             */
             assignee_id: string | null;
+            /** @description Absent keeps the people. */
+            people?: components["schemas"]["TaskPeopleChange"];
             /** @description Replace the task's tags, unique; absent keeps them. */
             tag_ids?: string[];
             /**
@@ -4525,7 +4570,7 @@ export interface components {
             id: string;
             actor_id: string | null;
             /** @enum {string} */
-            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved" | "due" | "epic" | "kind" | "start";
+            kind: "comment" | "created" | "status" | "assignee" | "queue" | "priority" | "topic" | "edited" | "linked" | "unlinked" | "files" | "tags" | "blocked" | "unblocked" | "link_added" | "link_removed" | "moved" | "due" | "epic" | "kind" | "start" | "people";
             /** @description The text of a comment; the reason of a blocked line. */
             body?: string;
             /**
@@ -4549,6 +4594,11 @@ export interface components {
             tags_added?: string[];
             /** @description On `tags`, the tags taken off it. */
             tags_removed?: string[];
+            role?: components["schemas"]["TaskRole"];
+            /** @description On `people`, the members given the `role`. */
+            people_added?: string[];
+            /** @description On `people`, the members the `role` was taken from. */
+            people_removed?: string[];
             link?: components["schemas"]["TaskLinkKind"];
             /** @description On `link_added` and `link_removed`, the other task. */
             link_task_id?: string;
@@ -5984,6 +6034,16 @@ export interface components {
         Cursor: string;
         /** @description Page size, 1–100; 50 when absent. */
         Limit: number;
+        /**
+         * @description `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+         *     task is open, in progress or verified; the testers, or the reporters when there are none, in
+         *     review) and those the caller is responsible for, open ones.
+         */
+        TaskMine: boolean;
+        /** @description Tasks where this member has a role; `role` narrows it to one role. */
+        TaskPerson: string;
+        /** @description With `person`, the role they have; without `person` it is an error. */
+        TaskPersonRole: components["schemas"]["TaskRole"];
         /** @description A project of tasks (`GET /task-projects`); only its tasks. */
         TaskProjectFilter: string;
         /** @description `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023). */
@@ -10099,8 +10159,18 @@ export interface operations {
                 status?: components["schemas"]["TaskStatus"];
                 /** @description A project of tasks (`GET /task-projects`); only its tasks. */
                 project?: components["parameters"]["TaskProjectFilter"];
-                /** @description `me`, `none` or a member id. */
+                /** @description `me`, `none` or a member id: by the assignees (ADR-0025). */
                 assignee?: string;
+                /**
+                 * @description `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+                 *     task is open, in progress or verified; the testers, or the reporters when there are none, in
+                 *     review) and those the caller is responsible for, open ones.
+                 */
+                mine?: components["parameters"]["TaskMine"];
+                /** @description Tasks where this member has a role; `role` narrows it to one role. */
+                person?: components["parameters"]["TaskPerson"];
+                /** @description With `person`, the role they have; without `person` it is an error. */
+                role?: components["parameters"]["TaskPersonRole"];
                 /** @description `none` or a queue id. */
                 queue?: string;
                 /** @description `none` or a topic id. */
@@ -10188,8 +10258,18 @@ export interface operations {
             query?: {
                 /** @description A project of tasks (`GET /task-projects`); only its tasks. */
                 project?: components["parameters"]["TaskProjectFilter"];
-                /** @description `me`, `none` or a member id. */
+                /** @description `me`, `none` or a member id: by the assignees (ADR-0025). */
                 assignee?: string;
+                /**
+                 * @description `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+                 *     task is open, in progress or verified; the testers, or the reporters when there are none, in
+                 *     review) and those the caller is responsible for, open ones.
+                 */
+                mine?: components["parameters"]["TaskMine"];
+                /** @description Tasks where this member has a role; `role` narrows it to one role. */
+                person?: components["parameters"]["TaskPerson"];
+                /** @description With `person`, the role they have; without `person` it is an error. */
+                role?: components["parameters"]["TaskPersonRole"];
                 /** @description `none` or a queue id. */
                 queue?: string;
                 /** @description `none` or a topic id. */
@@ -10243,8 +10323,18 @@ export interface operations {
                 state?: "open" | "all";
                 /** @description A project of tasks (`GET /task-projects`); only its tasks. */
                 project?: components["parameters"]["TaskProjectFilter"];
-                /** @description `me`, `none` or a member id. */
+                /** @description `me`, `none` or a member id: by the assignees (ADR-0025). */
                 assignee?: string;
+                /**
+                 * @description `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+                 *     task is open, in progress or verified; the testers, or the reporters when there are none, in
+                 *     review) and those the caller is responsible for, open ones.
+                 */
+                mine?: components["parameters"]["TaskMine"];
+                /** @description Tasks where this member has a role; `role` narrows it to one role. */
+                person?: components["parameters"]["TaskPerson"];
+                /** @description With `person`, the role they have; without `person` it is an error. */
+                role?: components["parameters"]["TaskPersonRole"];
                 /** @description `none` or a queue id. */
                 queue?: string;
                 /** @description `none` or a topic id. */
@@ -10285,8 +10375,18 @@ export interface operations {
                 days?: number;
                 /** @description A project of tasks (`GET /task-projects`); only its tasks. */
                 project?: components["parameters"]["TaskProjectFilter"];
-                /** @description `me`, `none` or a member id. */
+                /** @description `me`, `none` or a member id: by the assignees (ADR-0025). */
                 assignee?: string;
+                /**
+                 * @description `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+                 *     task is open, in progress or verified; the testers, or the reporters when there are none, in
+                 *     review) and those the caller is responsible for, open ones.
+                 */
+                mine?: components["parameters"]["TaskMine"];
+                /** @description Tasks where this member has a role; `role` narrows it to one role. */
+                person?: components["parameters"]["TaskPerson"];
+                /** @description With `person`, the role they have; without `person` it is an error. */
+                role?: components["parameters"]["TaskPersonRole"];
                 /** @description `none` or a queue id. */
                 queue?: string;
                 /** @description `none` or a topic id. */

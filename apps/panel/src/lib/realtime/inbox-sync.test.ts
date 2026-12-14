@@ -190,7 +190,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [] as { id: string; ref: string | null }[], version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
+      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [] as { id: string; ref: string | null }[], version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     const api = fakeApi({ routes: { "GET /tasks/t1": () => json(200, task) } });
     const queryClient = new QueryClient();
@@ -217,7 +217,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null as string | null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: "2026-10-03", due_in_days: -1, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [] as { id: string; ref: string | null }[],
+      due_on: "2026-10-03", due_in_days: -1, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [] as { id: string; ref: string | null }[],
       version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     let task = base;
@@ -253,7 +253,7 @@ describe("createInboxSync", () => {
       id: "t1", project_id: "p1", project_key: "TSK", number: 7, ref: "TSK-7", queue_id: null, topic_id: null, title: "Сертификат", body: "", status: "open", priority: "high",
       assignee_id: me, created_by: "u2", created_at: "2026-10-04T12:00:00Z", updated_at: "2026-10-04T12:00:00Z",
       closed_at: null, status_changed_at: "2026-10-04T12:00:00Z", blocked_reason: null,
-      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, waiting_on: [{ id: "t9", ref: "TSK-9" }] as { id: string; ref: string | null }[],
+      due_on: null, due_in_days: null, start_on: null, kind: "task", epic: null, epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [], waiting_on: [{ id: "t9", ref: "TSK-9" }] as { id: string; ref: string | null }[],
       version: 2, conversation_ids: [], conversation_count: 0, files: [], tag_ids: [],
     };
     const api = fakeApi({ routes: { "GET /tasks/t1": () => json(200, task) } });

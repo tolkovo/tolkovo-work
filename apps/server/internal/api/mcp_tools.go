@@ -410,9 +410,11 @@ type mcpActivity struct {
 	From  string     `json:"from,omitempty"`
 	To    string     `json:"to,omitempty"`
 	Files []mcpFile  `json:"files,omitempty"`
-	// Added and Removed are the tags a "tags" line put on and took off.
+	// Added and Removed are the tags a "tags" line put on and took off, or
+	// the members a "people" line gave the Role and took it from (ADR-0025).
 	Added   []string `json:"added,omitempty"`
 	Removed []string `json:"removed,omitempty"`
+	Role    string   `json:"role,omitempty"`
 }
 
 // names resolves members, queues, topics and tags for the answers.
@@ -651,6 +653,9 @@ func toolGetTask(s *server, r *http.Request, p authz.Principal, raw json.RawMess
 		}
 		if a.Kind == "tags" {
 			line.Added, line.Removed = n.tagNames(a.TagsAdded), n.tagNames(a.TagsRemoved)
+		}
+		if a.Kind == "people" {
+			line.Role, line.Added, line.Removed = a.Role, n.personNames(a.PeopleAdded), n.personNames(a.PeopleRemoved)
 		}
 		out.Activity = append(out.Activity, line)
 	}
@@ -1181,6 +1186,14 @@ func withDescription(prop map[string]any, description string) map[string]any {
 		out[k] = v
 	}
 	out["description"] = description
+	return out
+}
+
+func (n names) personNames(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, n.personName(id.String()))
+	}
 	return out
 }
 

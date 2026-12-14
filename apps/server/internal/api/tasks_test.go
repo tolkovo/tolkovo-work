@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,9 +88,11 @@ func TestTasks_Lifecycle(t *testing.T) {
 		t.Fatalf("comment: %d %s", rec.Code, rec.Body)
 	}
 	// Checked on the dev server, then waiting for production: the task stays
-	// open until it is done, and goes to its author for checking (ADR-0020).
+	// open until it is done; its author, the reporter, checks it and the
+	// assignee stays (ADR-0025).
 	review := decode[oapi.Task](t, op.do(http.MethodPut, base, taskUpdate(taken, func(b map[string]any) { b["status"] = "review" })))
-	if review.Status != oapi.TaskStatusReview || review.ClosedAt != nil || review.AssigneeId == nil || *review.AssigneeId != opID {
+	if review.Status != oapi.TaskStatusReview || review.ClosedAt != nil || review.AssigneeId == nil || *review.AssigneeId != in.so.User.Id ||
+		!slices.Equal(review.Turn, []uuid.UUID{opID}) {
 		t.Fatalf("review: %+v", review)
 	}
 	verified := decode[oapi.Task](t, op.do(http.MethodPut, base, taskUpdate(review, func(b map[string]any) { b["status"] = "verified" })))
@@ -110,11 +113,11 @@ func TestTasks_Lifecycle(t *testing.T) {
 	for _, a := range feed {
 		kinds = append(kinds, string(a.Kind))
 	}
-	// Review gave the task back to its author: an assignee line before the status.
-	if got := strings.Join(kinds, ","); got != "created,priority,assignee,status,comment,assignee,status,status,status" {
+	// Taking it made the owner its assignee: a people line before the rest.
+	if got := strings.Join(kinds, ","); got != "created,people,priority,status,comment,status,status,status" {
 		t.Fatalf("feed: %s", got)
 	}
-	if st := feed[7]; st.From == nil || *st.From != "review" || st.To == nil || *st.To != "verified" {
+	if st := feed[6]; st.From == nil || *st.From != "review" || st.To == nil || *st.To != "verified" {
 		t.Fatalf("verified line: %+v", st)
 	}
 	if st := feed[3]; st.From == nil || *st.From != "open" || st.To == nil || *st.To != "in_progress" {
@@ -124,7 +127,7 @@ func TestTasks_Lifecycle(t *testing.T) {
 		t.Fatalf("comment line: %+v", c)
 	}
 	// A long feed shows its latest 500 lines: 500 older comments go before
-	// the eight lines above, and the last of those is still there.
+	// the lines above, and the last of those is still there.
 	e.ownerExec(`INSERT INTO task_activity (id, workspace_id, task_id, kind, body, created_at)
 		SELECT ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, workspace_id, id, 'comment', 'старый', created_at
 		FROM tasks, generate_series(1, 500) n WHERE id = $1`, task.Id)
@@ -147,7 +150,7 @@ func TestTasks_Lifecycle(t *testing.T) {
 		"":                                     "[2 1]",
 		"?state=open":                          "[2]",
 		"?state=closed":                        "[1]",
-		"?assignee=me":                         "[2 1]", // #1 came back to its author for review
+		"?assignee=me":                         "[2]", // #1 stayed with the owner through review (ADR-0025)
 		"?assignee=none":                       "[]",
 		"?queue=" + dev.Id.String():            "[1]",
 		"?queue=none":                          "[2]",
@@ -157,7 +160,8 @@ func TestTasks_Lifecycle(t *testing.T) {
 		"?limit=1":                             "[2]",
 		"?limit=1&cursor=" + other.Id.String(): "[1]",
 		"?status=done":                         "[1]",
-		"?assignee=" + opID.String():           "[2 1]",
+		"?assignee=" + opID.String():           "[2]",
+		"?person=" + opID.String():             "[2 1]", // the author of #1
 		"?state=open&assignee=none&q=xx":       "[]",
 	} {
 		if got := fmt.Sprint(list(query)); got != want {

@@ -44,7 +44,7 @@ const baseTask: Task = {
   start_on: null,
   kind: "task",
   epic: null,
-  epic_progress: null,
+  epic_progress: null, people: { reporter: [], assignee: [], tester: [], responsible: [] }, turn: [],
   waiting_on: [],
   version: 1,
   conversation_ids: [],

@@ -21,11 +21,11 @@ VALUES (@workspace_id, @project_id, @number, @task_id, @created_at);
 
 -- name: MoveTask :one
 -- Puts the task in another project under a new number, with its queue and
--- assignee there, out of its epic (ADR-0023); the rest stays.
+-- first assignee there (ADR-0025), out of its epic (ADR-0023); the rest
+-- stays. due_notice as in UpdateTask.
 UPDATE tasks
 SET project_id = @project_id, number = @number, queue_id = sqlc.narg(queue_id), assignee_id = sqlc.narg(assignee_id), epic_id = NULL,
-    due_notice = CASE WHEN assignee_id IS NOT DISTINCT FROM sqlc.narg(assignee_id) THEN due_notice END,
-    review_from = CASE WHEN sqlc.narg(assignee_id)::uuid IS NULL THEN NULL ELSE review_from END,
+    due_notice = CASE WHEN @keep_due_notice::boolean THEN due_notice END,
     updated_at = @updated_at, version = version + 1
 WHERE workspace_id = @workspace_id AND id = @id
 RETURNING *;
@@ -35,17 +35,17 @@ SELECT * FROM tasks WHERE workspace_id = @workspace_id AND id = @id FOR UPDATE;
 
 -- name: UpdateTask :one
 -- status_changed_at moves only when the status does: the board counts the
--- time in a column from it. due_notice is forgotten when the due date or
--- the assignee changes or a closed task opens, so the notices of ADR-0023
--- go again.
+-- time in a column from it. due_notice is kept only when keep_due_notice:
+-- the server forgets it when the due date or the people told about it
+-- (assignees and responsible, ADR-0025) change or a closed task opens, so
+-- the notices of ADR-0023 go again.
 UPDATE tasks
 SET queue_id = sqlc.narg(queue_id), topic_id = sqlc.narg(topic_id), title = @title, body = @body, status = @status, priority = @priority,
     assignee_id = sqlc.narg(assignee_id), closed_at = sqlc.narg(closed_at), updated_at = @updated_at,
     blocked_reason = sqlc.narg(blocked_reason), review_from = sqlc.narg(review_from),
     status_changed_at = CASE WHEN status = @status THEN status_changed_at ELSE @updated_at END,
     due_on = sqlc.narg(due_on), start_on = sqlc.narg(start_on), kind = sqlc.arg(kind), epic_id = sqlc.narg(epic_id),
-    due_notice = CASE WHEN due_on IS NOT DISTINCT FROM sqlc.narg(due_on) AND assignee_id IS NOT DISTINCT FROM sqlc.narg(assignee_id)
-                       AND closed_at IS NULL THEN due_notice END,
+    due_notice = CASE WHEN @keep_due_notice::boolean THEN due_notice END,
     version = version + 1
 WHERE workspace_id = @workspace_id AND id = @id
 RETURNING *;
@@ -56,20 +56,24 @@ DELETE FROM tasks WHERE workspace_id = @workspace_id AND id = @id;
 -- name: ListTasks :many
 -- A page of the tasks the viewer sees (task_visible), newest first, before
 -- the task before_id (NULL: from the newest); ids are UUIDv7, so they
--- order by creation, and numbers repeat across projects. open_only and closed_only pick the state; assignee_id and
--- queue_id and topic_id filter when set; unassigned, no_queue and no_topic
--- ask for NULL; tag_id keeps the tasks with that tag. epic_id keeps the
+-- order by creation, and numbers repeat across projects. open_only and closed_only pick the state; assignee_id (an
+-- assignee of the task, ADR-0025), queue_id and topic_id filter when set;
+-- unassigned (no assignee), no_queue and no_topic ask for none; mine keeps
+-- the «мои» of a member (task_mine), person the tasks where a member holds
+-- person_role, or any role when it is NULL; tag_id keeps the tasks with that tag. epic_id keeps the
 -- subtasks of an epic, no_epic the tasks out of epics; due is overdue,
 -- soon (today or tomorrow, today the workspace's) or none (ADR-0023).
 SELECT t.* FROM tasks t
 WHERE t.workspace_id = @workspace_id
   AND (sqlc.narg(before_id)::uuid IS NULL OR t.id < sqlc.narg(before_id)::uuid)
   AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
-  AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
+  AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)
   AND (NOT @open_only::boolean OR t.closed_at IS NULL)
   AND (NOT @closed_only::boolean OR t.closed_at IS NOT NULL)
-  AND (sqlc.narg(assignee_id)::uuid IS NULL OR t.assignee_id = sqlc.narg(assignee_id)::uuid)
-  AND (NOT @unassigned::boolean OR t.assignee_id IS NULL)
+  AND (sqlc.narg(assignee_id)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(assignee_id)::uuid, 'assignee'))
+  AND (NOT @unassigned::boolean OR NOT task_person(t.workspace_id, t.id, NULL, 'assignee'))
+  AND (sqlc.narg(mine)::uuid IS NULL OR task_mine(t.workspace_id, t.id, t.status, sqlc.narg(mine)::uuid))
+  AND (sqlc.narg(person)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(person)::uuid, sqlc.narg(person_role)::text))
   AND (sqlc.narg(queue_id)::uuid IS NULL OR t.queue_id = sqlc.narg(queue_id)::uuid)
   AND (NOT @no_queue::boolean OR t.queue_id IS NULL)
   AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)
@@ -109,9 +113,11 @@ WITH ranked AS (
     WHERE t.workspace_id = @workspace_id AND t.kind = 'task'
       AND (t.closed_at IS NULL OR (t.status_changed_at >= @closed_since::timestamptz AND (t.status = 'done' OR @canceled::boolean)))
       AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
-      AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
-      AND (sqlc.narg(assignee_id)::uuid IS NULL OR t.assignee_id = sqlc.narg(assignee_id)::uuid)
-      AND (NOT @unassigned::boolean OR t.assignee_id IS NULL)
+      AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)
+      AND (sqlc.narg(assignee_id)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(assignee_id)::uuid, 'assignee'))
+      AND (NOT @unassigned::boolean OR NOT task_person(t.workspace_id, t.id, NULL, 'assignee'))
+      AND (sqlc.narg(mine)::uuid IS NULL OR task_mine(t.workspace_id, t.id, t.status, sqlc.narg(mine)::uuid))
+      AND (sqlc.narg(person)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(person)::uuid, sqlc.narg(person_role)::text))
       AND (sqlc.narg(queue_id)::uuid IS NULL OR t.queue_id = sqlc.narg(queue_id)::uuid)
       AND (NOT @no_queue::boolean OR t.queue_id IS NULL)
       AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)
@@ -147,9 +153,11 @@ WHERE t.workspace_id = @workspace_id AND t.status = @status AND t.kind = 'task'
        ELSE (CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.status_changed_at, t.id)
             > (@after_rank::int, @after_changed::timestamptz, sqlc.narg(after_id)::uuid) END)
   AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
-  AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
-  AND (sqlc.narg(assignee_id)::uuid IS NULL OR t.assignee_id = sqlc.narg(assignee_id)::uuid)
-  AND (NOT @unassigned::boolean OR t.assignee_id IS NULL)
+  AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)
+  AND (sqlc.narg(assignee_id)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(assignee_id)::uuid, 'assignee'))
+  AND (NOT @unassigned::boolean OR NOT task_person(t.workspace_id, t.id, NULL, 'assignee'))
+  AND (sqlc.narg(mine)::uuid IS NULL OR task_mine(t.workspace_id, t.id, t.status, sqlc.narg(mine)::uuid))
+  AND (sqlc.narg(person)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(person)::uuid, sqlc.narg(person_role)::text))
   AND (sqlc.narg(queue_id)::uuid IS NULL OR t.queue_id = sqlc.narg(queue_id)::uuid)
   AND (NOT @no_queue::boolean OR t.queue_id IS NULL)
   AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)
@@ -179,12 +187,13 @@ WHERE workspace_id = @workspace_id AND task_id = ANY(@task_ids::uuid[])
 GROUP BY task_id;
 
 -- name: CountOpenAssigned :many
--- The open tasks of a member by project, for the counters in the menu
--- (ADR-0022), and how many of them are blocked or wait for another task.
+-- The member's «мои» (task_mine, ADR-0025) by project, for the counters in
+-- the menu (ADR-0022), and how many of them are blocked or wait for another
+-- task.
 SELECT project_id, count(*) AS n,
        count(*) FILTER (WHERE blocked_reason IS NOT NULL OR task_waiting(workspace_id, id)) AS waiting
 FROM tasks
-WHERE workspace_id = @workspace_id AND assignee_id = @assignee_id AND closed_at IS NULL
+WHERE workspace_id = @workspace_id AND closed_at IS NULL AND task_mine(workspace_id, id, status, @user_id::uuid)
 GROUP BY project_id
 ORDER BY project_id;
 
@@ -262,7 +271,7 @@ ORDER BY conversation_id; -- one order for every task: no deadlock between two t
 -- The tasks of a conversation, oldest link first, and whether the viewer
 -- sees each (task_visible): the others are only counted.
 SELECT sqlc.embed(t),
-       task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)::boolean AS visible
+       task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)::boolean AS visible
 FROM tasks t
 JOIN task_conversations l ON l.workspace_id = t.workspace_id AND l.task_id = t.id
 WHERE l.workspace_id = @workspace_id AND l.conversation_id = @conversation_id
@@ -415,13 +424,15 @@ INSERT INTO task_column_rules (workspace_id, queue_id, status, wip_limit, age_da
 VALUES (@workspace_id, sqlc.narg(queue_id), @status, sqlc.narg(wip_limit), sqlc.narg(age_days));
 
 -- name: LockOpenTasksOf :many
--- The open tasks of a member who leaves the team (ADR-0020).
+-- The open tasks a member who leaves the team works on as an assignee
+-- (ADR-0020, ADR-0025).
 SELECT * FROM tasks
-WHERE workspace_id = @workspace_id AND assignee_id = @user_id AND closed_at IS NULL
+WHERE workspace_id = @workspace_id AND closed_at IS NULL AND task_person(workspace_id, id, @user_id::uuid, 'assignee')
 ORDER BY id
 FOR UPDATE;
 
 -- name: SetTaskAssignee :one
+-- assignee_id is the first assignee until R4 of ADR-0025.
 UPDATE tasks
 SET assignee_id = sqlc.narg(assignee_id), updated_at = @updated_at, version = version + 1
 WHERE workspace_id = @workspace_id AND id = @id
@@ -439,16 +450,8 @@ SELECT EXISTS (
     SELECT 1 FROM task_conversations l
     JOIN tasks t ON t.workspace_id = l.workspace_id AND t.id = l.task_id
     WHERE l.workspace_id = @workspace_id AND l.conversation_id = @conversation_id
-      AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
+      AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)
 );
-
--- name: EditorRole :one
--- The role of an active member, to tell whether they may take a task back
--- for checking (ADR-0020). memberships belongs to tenancy; this read-only
--- check runs in the transaction of the change.
-SELECT r.key FROM memberships m
-JOIN roles r ON r.id = m.role_id
-WHERE m.workspace_id = @workspace_id AND m.user_id = @user_id AND m.is_active;
 
 -- name: FlowTasks :many
 -- The tasks the flow metrics read (ADR-0019, K3): open ones and those
@@ -460,9 +463,11 @@ FROM tasks t
 WHERE t.workspace_id = @workspace_id AND t.kind = 'task'
   AND (t.closed_at IS NULL OR t.closed_at >= @since::timestamptz)
   AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
-  AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
-  AND (sqlc.narg(assignee_id)::uuid IS NULL OR t.assignee_id = sqlc.narg(assignee_id)::uuid)
-  AND (NOT @unassigned::boolean OR t.assignee_id IS NULL)
+  AND task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)
+  AND (sqlc.narg(assignee_id)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(assignee_id)::uuid, 'assignee'))
+  AND (NOT @unassigned::boolean OR NOT task_person(t.workspace_id, t.id, NULL, 'assignee'))
+  AND (sqlc.narg(mine)::uuid IS NULL OR task_mine(t.workspace_id, t.id, t.status, sqlc.narg(mine)::uuid))
+  AND (sqlc.narg(person)::uuid IS NULL OR task_person(t.workspace_id, t.id, sqlc.narg(person)::uuid, sqlc.narg(person_role)::text))
   AND (sqlc.narg(queue_id)::uuid IS NULL OR t.queue_id = sqlc.narg(queue_id)::uuid)
   AND (NOT @no_queue::boolean OR t.queue_id IS NULL)
   AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)

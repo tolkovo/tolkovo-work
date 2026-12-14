@@ -31,7 +31,7 @@ func (q *Queries) CountSubtasks(ctx context.Context, arg CountSubtasksParams) (i
 
 const dueCandidates = `-- name: DueCandidates :many
 SELECT id, workspace_id FROM tasks
-WHERE due_on IS NOT NULL AND closed_at IS NULL AND assignee_id IS NOT NULL
+WHERE due_on IS NOT NULL AND closed_at IS NULL
   AND ((due_notice IS NULL AND due_on <= $1::date) OR (due_notice = 'soon' AND due_on <= $2::date))
 ORDER BY due_on, id
 LIMIT $3
@@ -48,8 +48,8 @@ type DueCandidatesRow struct {
 	WorkspaceID uuid.UUID
 }
 
-// Runs as tolkovo_system (policy system_see_due): the open assigned tasks
-// in every workspace that may need a notice: not told yet and due by
+// Runs as tolkovo_system (policy system_see_due): the open tasks with a
+// due date in every workspace that may need a notice: not told yet and due by
 // soon_until, or told «soon» and due by overdue_until. The bounds hold for
 // every time zone's today; each task is checked by its workspace's clock
 // in its tenant transaction.
@@ -115,7 +115,7 @@ func (q *Queries) EpicProgress(ctx context.Context, arg EpicProgressParams) ([]E
 
 const epicsOf = `-- name: EpicsOf :many
 SELECT e.id, p.key AS project_key, e.number, e.title,
-       task_visible(e.workspace_id, e.project_id, e.created_by, e.assignee_id, $1::uuid, $2::boolean)::boolean AS visible
+       task_visible(e.workspace_id, e.project_id, e.id, e.created_by, $1::uuid, $2::boolean)::boolean AS visible
 FROM tasks e
 JOIN task_projects p ON p.workspace_id = e.workspace_id AND p.id = e.project_id
 WHERE e.workspace_id = $3 AND e.id = ANY($4::uuid[])

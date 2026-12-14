@@ -380,6 +380,13 @@ func TestTaskMessage(t *testing.T) {
 		{"ru", tasks.NoticeOverdue, "Просрочена с 15.12.2026: APP-7\n"},
 		{"en", tasks.NoticeDueSoon, "Due 15.12.2026: APP-7\n"},
 		{"en", tasks.NoticeOverdue, "Overdue since 15.12.2026: APP-7\n"},
+		{"ru", tasks.NoticeReporter, "Вы постановщик задачи APP-7\n"},
+		{"ru", tasks.NoticeTester, "Вы тестировщик задачи APP-7\n"},
+		{"ru", tasks.NoticeResponsible, "Вы ответственный за задачу APP-7\n"},
+		{"ru", tasks.NoticeReview, "Ваша проверка: APP-7 на проверке\n"},
+		{"ru", tasks.NoticeReturned, "Вернулась в работу: APP-7\n"},
+		{"en", tasks.NoticeReview, "Your check: APP-7 is in review\n"},
+		{"en", tasks.NoticeReturned, "Back in progress: APP-7\n"},
 	} {
 		if got := taskMessage(c.locale, c.kind, task, "https://p"); !strings.HasPrefix(got, c.want) {
 			t.Errorf("%s %s: %q", c.locale, c.kind, got)

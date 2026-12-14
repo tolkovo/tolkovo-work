@@ -599,6 +599,15 @@ export const taskLinkListSchema = z.object({ items: z.array(taskLinkSchema) }) s
 
 export const taskKindSchema = z.enum(["task", "epic"]) satisfies z.ZodType<Schemas["TaskKind"]>;
 
+export const taskRoleSchema = z.enum(["reporter", "assignee", "tester", "responsible"]) satisfies z.ZodType<Schemas["TaskRole"]>;
+
+export const taskPeopleSchema = z.object({
+  reporter: z.array(z.string()),
+  assignee: z.array(z.string()),
+  tester: z.array(z.string()),
+  responsible: z.array(z.string()),
+}) satisfies z.ZodType<Schemas["TaskPeople"]>;
+
 export const taskSchema = z.object({
   id: z.string(),
   project_id: z.string(),
@@ -630,6 +639,8 @@ export const taskSchema = z.object({
   kind: taskKindSchema,
   epic: z.object({ id: z.string(), ref: z.string().nullable(), title: z.string().nullable() }).nullable(),
   epic_progress: z.object({ total: z.number(), closed: z.number() }).nullable(),
+  people: taskPeopleSchema,
+  turn: z.array(z.string()),
 }) satisfies z.ZodType<Schemas["Task"]>;
 
 export const taskPageSchema = z.object({
@@ -739,6 +750,7 @@ export const taskActivitySchema = z.object({
     "epic",
     "kind",
     "start",
+    "people",
   ]),
   body: z.string().optional(),
   from: z.string().optional(),
@@ -753,6 +765,9 @@ export const taskActivitySchema = z.object({
   link: taskLinkKindSchema.optional(),
   link_task_id: z.string().optional(),
   link_ref: z.string().nullable().optional(),
+  role: taskRoleSchema.optional(),
+  people_added: z.array(z.string()).optional(),
+  people_removed: z.array(z.string()).optional(),
   created_at: z.string(),
 }) satisfies z.ZodType<Schemas["TaskActivity"]>;
 

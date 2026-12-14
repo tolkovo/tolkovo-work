@@ -165,6 +165,7 @@ func (s *server) ListTasks(w http.ResponseWriter, r *http.Request, params oapi.L
 		QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID, NoTopic: sc.noTopic, TagID: params.Tag,
 		Flow: deref(params.Sort) == oapi.Flow, ClosedDays: deref(params.ClosedDays), Blocked: params.Blocked,
 		Kind: string(deref(params.Kind)), EpicID: epicID, NoEpic: byEpic && epicID == nil, Due: string(deref(params.Due)),
+		PersonFilter: personFilter(p, params.Mine, params.Person, params.Role),
 	}
 	if params.State != nil {
 		f.State = string(*params.State)
@@ -229,6 +230,7 @@ func (s *server) GetTaskBoard(w http.ResponseWriter, r *http.Request, params oap
 		AssigneeID: sc.assigneeID, Unassigned: sc.unassigned, QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID,
 		NoTopic: sc.noTopic, TagID: params.Tag, Query: deref(params.Q), ClosedDays: deref(params.ClosedDays), Canceled: deref(params.Canceled),
 		Blocked: params.Blocked, EpicID: epicID, NoEpic: byEpic && epicID == nil, Due: string(deref(params.Due)),
+		PersonFilter: personFilter(p, params.Mine, params.Person, params.Role),
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -276,6 +278,7 @@ func (s *server) GetTaskTimeline(w http.ResponseWriter, r *http.Request, params 
 		Viewer: tasks.ViewerOf(p), ProjectID: params.Project,
 		AssigneeID: sc.assigneeID, Unassigned: sc.unassigned, QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID,
 		NoTopic: sc.noTopic, TagID: params.Tag, Query: deref(params.Q), Blocked: params.Blocked, EpicID: epicID, NoEpic: byEpic && epicID == nil,
+		PersonFilter: personFilter(p, params.Mine, params.Person, params.Role),
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -309,6 +312,7 @@ func (s *server) GetTaskFlow(w http.ResponseWriter, r *http.Request, params oapi
 		Viewer: tasks.ViewerOf(p), ProjectID: params.Project,
 		AssigneeID: sc.assigneeID, Unassigned: sc.unassigned, QueueID: sc.queueID, NoQueue: sc.noQueue,
 		TopicID: sc.topicID, NoTopic: sc.noTopic, TagID: params.Tag, Days: deref(params.Days),
+		PersonFilter: personFilter(p, params.Mine, params.Person, params.Role),
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -495,6 +499,7 @@ func (s *server) CreateTask(w http.ResponseWriter, r *http.Request) {
 	in := tasks.NewTask{
 		Title: req.Title, Body: deref(req.Body), ProjectID: req.ProjectId, QueueID: req.QueueId, TopicID: req.TopicId, AssigneeID: req.AssigneeId,
 		ConversationID: req.ConversationId, FileIDs: deref(req.FileIds), TagIDs: deref(req.TagIds), Kind: string(deref(req.Kind)), EpicID: req.EpicId,
+		People: peopleChange(req.People),
 	}
 	if req.Priority != nil {
 		in.Priority = string(*req.Priority)
@@ -579,7 +584,7 @@ func (s *server) UpdateTask(w http.ResponseWriter, r *http.Request, id oapi.Id) 
 	t, err := s.tasks.Update(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), id, tasks.Update{
 		Version: req.Version, Title: req.Title, Body: req.Body, Status: string(req.Status), Priority: string(req.Priority),
 		QueueID: req.QueueId, TopicID: req.TopicId, AssigneeID: req.AssigneeId, TagIDs: req.TagIds, BlockedReason: req.BlockedReason,
-		DueOn: req.DueOn, StartOn: req.StartOn, Kind: string(deref(req.Kind)), EpicID: req.EpicId,
+		DueOn: req.DueOn, StartOn: req.StartOn, Kind: string(deref(req.Kind)), EpicID: req.EpicId, People: peopleChange(req.People),
 	})
 	if err == nil {
 		err = s.tasks.FillWaiting(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), &t)
@@ -887,6 +892,11 @@ func taskBody(t tasks.Task) oapi.Task {
 		UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt, StatusChangedAt: t.StatusChangedAt, BlockedReason: t.BlockedReason, Version: t.Version,
 		ConversationIds: nonNil(t.ConversationIDs), ConversationCount: t.ConversationCount, Files: taskFileList(t.Files), TagIds: nonNil(t.TagIDs),
 		WaitingOn: blockerList(t.WaitingOn), DueInDays: t.DueInDays, Kind: oapi.TaskKind(t.Kind),
+		People: oapi.TaskPeople{
+			Reporter: nonNil(t.People.Reporter), Assignee: nonNil(t.People.Assignee),
+			Tester: nonNil(t.People.Tester), Responsible: nonNil(t.People.Responsible),
+		},
+		Turn: nonNil(t.Turn),
 	}
 	if t.DueOn != nil {
 		out.DueOn = &openapi_types.Date{Time: *t.DueOn}
@@ -904,6 +914,23 @@ func taskBody(t tasks.Task) oapi.Task {
 		out.EpicProgress = &oapi.TaskEpicProgress{Total: pr.Total, Closed: pr.Closed}
 	}
 	return out
+}
+
+// peopleChange carries the people of a request to the service.
+func peopleChange(c *oapi.TaskPeopleChange) *tasks.PeopleChange {
+	if c == nil {
+		return nil
+	}
+	return &tasks.PeopleChange{Reporter: c.Reporter, Assignee: c.Assignee, Tester: c.Tester, Responsible: c.Responsible}
+}
+
+// personFilter reads mine, person and role; mine means the caller.
+func personFilter(p authz.Principal, mine *bool, person *uuid.UUID, role *oapi.TaskRole) tasks.PersonFilter {
+	f := tasks.PersonFilter{Person: person, PersonRole: string(deref(role))}
+	if deref(mine) {
+		f.Mine = &p.UserID
+	}
+	return f
 }
 
 func taskTagBody(t tasks.Tag) oapi.Tag {
@@ -924,7 +951,7 @@ func activityBody(a tasks.Activity) oapi.TaskActivity {
 		out.Body = &a.Body
 	}
 	if a.Kind != "comment" && a.Kind != "created" && a.Kind != "edited" && a.Kind != "linked" && a.Kind != "unlinked" && a.Kind != "files" &&
-		a.Kind != "tags" && a.Kind != "blocked" && a.Kind != "unblocked" && a.Kind != "link_added" && a.Kind != "link_removed" {
+		a.Kind != "tags" && a.Kind != "blocked" && a.Kind != "unblocked" && a.Kind != "link_added" && a.Kind != "link_removed" && a.Kind != "people" {
 		out.From, out.To = &a.From, &a.To
 	}
 	if a.Kind == "comment" {
@@ -944,6 +971,11 @@ func activityBody(a tasks.Activity) oapi.TaskActivity {
 	if a.Kind == "tags" {
 		added, removed := nonNil(a.TagsAdded), nonNil(a.TagsRemoved)
 		out.TagsAdded, out.TagsRemoved = &added, &removed
+	}
+	if a.Kind == "people" {
+		role := oapi.TaskRole(a.Role)
+		added, removed := nonNil(a.PeopleAdded), nonNil(a.PeopleRemoved)
+		out.Role, out.PeopleAdded, out.PeopleRemoved = &role, &added, &removed
 	}
 	if len(a.Fields) > 0 {
 		fields := make([]oapi.TaskActivityFields, len(a.Fields))

@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tolkovo/tolkovo/apps/server/internal/conversations"
-	"github.com/tolkovo/tolkovo/apps/server/internal/platform/authz"
 	"github.com/tolkovo/tolkovo/apps/server/internal/platform/outbox"
 	"github.com/tolkovo/tolkovo/apps/server/internal/tasks/store"
 )
@@ -32,11 +31,13 @@ type Task struct {
 	QueueID    *uuid.UUID
 	// TopicID is the topic of conversations (docs/02 §7.3); a task from a
 	// conversation takes the conversation's.
-	TopicID    *uuid.UUID
-	Title      string
-	Body       string
-	Status     string
-	Priority   string
+	TopicID  *uuid.UUID
+	Title    string
+	Body     string
+	Status   string
+	Priority string
+	// AssigneeID is the first of People.Assignee, for the clients that know
+	// one assignee only; it goes in R4 of ADR-0025.
 	AssigneeID *uuid.UUID
 	CreatedBy  *uuid.UUID
 	CreatedAt  time.Time
@@ -76,6 +77,10 @@ type Task struct {
 	EpicID   *uuid.UUID
 	Epic     *EpicRef
 	Progress *Progress
+	// People are the task's people by role and Turn those whose turn it is
+	// (ADR-0025); filled with the epic (fillViewed).
+	People People
+	Turn   []uuid.UUID
 }
 
 // NewTask is a task to create.
@@ -88,8 +93,12 @@ type NewTask struct {
 	// TopicID, when nil, is the conversation's topic for a task from a
 	// conversation; a topic with a task queue gives a task without one
 	// that queue.
-	TopicID    *uuid.UUID
-	Priority   string
+	TopicID  *uuid.UUID
+	Priority string
+	// People are the task's people by role; without a reporter the creator
+	// is one. AssigneeID, for the clients that know one assignee, is the
+	// assignee when People has none and may not come with People.Assignee.
+	People     *PeopleChange
 	AssigneeID *uuid.UUID
 	// ConversationID links the task to the conversation it is created
 	// from, which then waits for the fix; nil for a task made by hand.
@@ -137,6 +146,12 @@ func (s *Service) Create(ctx context.Context, workspaceID uuid.UUID, v Viewer, i
 	}
 	if in.Kind == KindEpic && in.EpicID != nil {
 		return Task{}, fmt.Errorf("%w: an epic is not put in an epic", ErrInvalid)
+	}
+	if err := validPeople(in.People); err != nil {
+		return Task{}, err
+	}
+	if in.People != nil && in.People.Assignee != nil && in.AssigneeID != nil {
+		return Task{}, fmt.Errorf("%w: give the assignees in people or assignee_id, not both", ErrInvalid)
 	}
 	if in.ConversationID != nil && s.opts.Conversations == nil {
 		return Task{}, errors.New("tasks: no conversations to link")
@@ -207,9 +222,7 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if err := checkQueue(ctx, q, workspaceID, project.ID, in.QueueID); err != nil {
 		return Task{}, err
 	}
-	if err := checkAssignee(ctx, q, workspaceID, project.ID, in.AssigneeID); err != nil {
-		return Task{}, err
-	}
+	people := newPeople(in, actor)
 	if in.Kind == "" {
 		in.Kind = KindTask
 	}
@@ -225,11 +238,19 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if err != nil {
 		return Task{}, err
 	}
+	var first *uuid.UUID // setPeople puts newcomers in the order of their ids
+	if people.Assignee != nil {
+		first = firstOf(slices.SortedFunc(slices.Values(*people.Assignee), func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) }))
+	}
 	row, err := q.InsertTask(ctx, store.InsertTaskParams{
 		ID: id, WorkspaceID: workspaceID, ProjectID: project.ID, Number: n, QueueID: in.QueueID, TopicID: in.TopicID, Title: in.Title, Body: in.Body,
-		Priority: in.Priority, AssigneeID: in.AssigneeID, CreatedBy: actor, CreatedAt: s.now(),
+		Priority: in.Priority, AssigneeID: first, CreatedBy: actor, CreatedAt: s.now(),
 		DueOn: dateOf(in.DueOn), StartOn: dateOf(in.StartOn), Kind: in.Kind, EpicID: in.EpicID,
 	})
+	if err != nil {
+		return Task{}, err
+	}
+	written, err := setPeople(ctx, q, row, People{}, people, actor, s.now(), true)
 	if err != nil {
 		return Task{}, err
 	}
@@ -257,7 +278,7 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 		}
 		out.ConversationIDs, out.ConversationCount = []uuid.UUID{*in.ConversationID}, 1
 	}
-	if err := s.notifyNew(ctx, tx, q, row, actorID); err != nil {
+	if err := s.notifyNew(ctx, tx, q, row, written.after, actorID); err != nil {
 		return Task{}, err
 	}
 	if err := epicChanged(ctx, tx, q, workspaceID, row.EpicID, actor); err != nil {
@@ -272,6 +293,23 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 		return Task{}, err
 	}
 	return items[0], changed(ctx, tx, row, actor, row.AssigneeID != nil)
+}
+
+// newPeople is the change that gives a new task its people: the creator
+// is the reporter unless People names one, and AssigneeID the assignee
+// unless People does.
+func newPeople(in NewTask, actor *uuid.UUID) PeopleChange {
+	var c PeopleChange
+	if in.People != nil {
+		c = *in.People
+	}
+	if c.Reporter == nil && actor != nil {
+		c.Reporter = &[]uuid.UUID{*actor}
+	}
+	if c.Assignee == nil && in.AssigneeID != nil {
+		c.Assignee = &[]uuid.UUID{*in.AssigneeID}
+	}
+	return c
 }
 
 // topicDefaults fills what a new task takes from topics: the topic of the
@@ -354,14 +392,17 @@ type Filter struct {
 	// ProjectID keeps the tasks of one project.
 	ProjectID *uuid.UUID
 	// State is "open" (not done or canceled), "closed" or "" for all.
-	State      string
-	Status     string
+	State  string
+	Status string
+	// AssigneeID keeps the tasks with this assignee, Unassigned those with
+	// none (ADR-0025).
 	AssigneeID *uuid.UUID
 	Unassigned bool
-	QueueID    *uuid.UUID
-	NoQueue    bool
-	TopicID    *uuid.UUID
-	NoTopic    bool
+	PersonFilter
+	QueueID *uuid.UUID
+	NoQueue bool
+	TopicID *uuid.UUID
+	NoTopic bool
 	// TagID keeps the tasks with this tag.
 	TagID *uuid.UUID
 	// Blocked, when set, keeps the blocked tasks or the others.
@@ -416,6 +457,9 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 			return Page{}, err
 		}
 	}
+	if err := f.valid(); err != nil {
+		return Page{}, err
+	}
 	limit := 50
 	if f.Limit > 0 {
 		limit = min(f.Limit, pageLimit)
@@ -446,6 +490,7 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic, Status: status,
 			TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), RefID: refID, Lim: int32(limit + 1), //nolint:gosec // G115: bounded by pageLimit
 			Kind: kind, EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due, Today: today, SoonUntil: soonUntil,
+			Mine: f.Mine, Person: f.Person, PersonRole: textOf(f.PersonRole),
 		})
 		if err != nil {
 			return err
@@ -466,7 +511,35 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 	return out, nil
 }
 
-// Assigned is the open tasks of a member: in all, and by project for the project tiles.
+// PersonFilter narrows tasks by their people (ADR-0025). Mine keeps the
+// «мои» of this member: their turn, or they are responsible (task_mine).
+// Person keeps the tasks where this member holds PersonRole, or any role
+// when it is "".
+type PersonFilter struct {
+	Mine       *uuid.UUID
+	Person     *uuid.UUID
+	PersonRole string
+}
+
+func (f PersonFilter) valid() error {
+	if f.PersonRole == "" {
+		return nil
+	}
+	if f.Person == nil || !slices.Contains(Roles, f.PersonRole) {
+		return fmt.Errorf("%w: role %q needs a person and must be one of %v", ErrInvalid, f.PersonRole, Roles)
+	}
+	return nil
+}
+
+// textOf is nil for "".
+func textOf(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// Assigned is the «мои» of a member (ADR-0025): in all, and by project for the project tiles.
 type Assigned struct {
 	Open      int64
 	ByProject map[uuid.UUID]ProjectCount
@@ -479,11 +552,11 @@ type ProjectCount struct {
 	Waiting int64
 }
 
-// OpenAssigned counts the open tasks of a member, for the menu.
+// OpenAssigned counts the «мои» of a member, for the menu.
 func (s *Service) OpenAssigned(ctx context.Context, workspaceID, userID uuid.UUID) (Assigned, error) {
 	out := Assigned{ByProject: map[uuid.UUID]ProjectCount{}}
 	err := s.db.InTenantTx(ctx, workspaceID, func(tx pgx.Tx) error {
-		rows, err := store.New(tx).CountOpenAssigned(ctx, store.CountOpenAssignedParams{WorkspaceID: workspaceID, AssigneeID: &userID})
+		rows, err := store.New(tx).CountOpenAssigned(ctx, store.CountOpenAssignedParams{WorkspaceID: workspaceID, UserID: userID})
 		for _, r := range rows {
 			out.Open += r.N
 			out.ByProject[r.ProjectID] = ProjectCount{Open: r.N, Waiting: r.Waiting}
@@ -498,14 +571,20 @@ func (s *Service) OpenAssigned(ctx context.Context, workspaceID, userID uuid.UUI
 
 // Update is the whole changeable state of a task, read at Version.
 type Update struct {
-	Version    int32
-	Title      string
-	Body       string
-	Status     string
-	Priority   string
-	QueueID    *uuid.UUID
-	TopicID    *uuid.UUID
+	Version  int32
+	Title    string
+	Body     string
+	Status   string
+	Priority string
+	QueueID  *uuid.UUID
+	TopicID  *uuid.UUID
+	// AssigneeID, for the clients that know one assignee, makes it the only
+	// assignee when it is not the first one now; the same as now changes
+	// nothing. It may differ from the first assignee only without
+	// People.Assignee.
 	AssigneeID *uuid.UUID
+	// People replaces the people of the roles it sets; nil keeps them all.
+	People *PeopleChange
 	// TagIDs replace the task's tags; nil keeps them, for clients that do
 	// not know tags.
 	TagIDs *[]uuid.UUID
@@ -594,8 +673,9 @@ func checkUpdateFields(ctx context.Context, q *store.Queries, cur store.Task, v 
 }
 
 // Update changes a task by the viewer. Version must be the one the caller
-// read, or ErrConflict. A task put in progress without an assignee goes to
-// the actor. Closing or reopening a task records it in its conversations:
+// read, or ErrConflict. A task put in progress without an assignee gets the
+// actor as one. Whose turn it is follows from the status (Turn): those
+// whose turn comes are told. Closing or reopening a task records it in its conversations:
 // done brings them back from waiting for the fix.
 func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, taskID uuid.UUID, in Update) (Task, error) {
 	actorID := v.UserID
@@ -622,6 +702,9 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 	if err != nil {
 		return Task{}, err
 	}
+	if err := validPeople(in.People); err != nil {
+		return Task{}, err
+	}
 	var out Task
 	err = s.db.InTenantTx(ctx, workspaceID, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -644,19 +727,19 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 				return err
 			}
 		}
-		if !sameID(in.AssigneeID, cur.AssigneeID) {
-			if err := checkAssignee(ctx, q, workspaceID, cur.ProjectID, in.AssigneeID); err != nil {
-				return err
-			}
-		}
-		assignee, reviewFrom, err := s.handBack(ctx, q, cur, in)
+		all, err := peopleOf(ctx, q, workspaceID, []uuid.UUID{taskID})
 		if err != nil {
 			return err
 		}
-		if in.Status == StatusInProgress && cur.Status != StatusInProgress && assignee == nil {
-			assignee = &actorID
+		change, err := updatePeople(all[taskID], cur, in, actorID)
+		if err != nil {
+			return err
 		}
 		now := s.now()
+		written, err := setPeople(ctx, q, cur, all[taskID], change, &actorID, now, true)
+		if err != nil {
+			return err
+		}
 		closedAt := cur.ClosedAt
 		switch {
 		case closed(in.Status) && (!closed(cur.Status) || cur.Status != in.Status):
@@ -673,9 +756,10 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 		}
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: in.QueueID, TopicID: in.TopicID, Title: title, Body: body, Status: in.Status, Priority: in.Priority,
-			AssigneeID: assignee, ClosedAt: closedAt, UpdatedAt: now, BlockedReason: blocked, ReviewFrom: reviewFrom,
+			AssigneeID: firstOf(written.after.Assignee), ClosedAt: closedAt, UpdatedAt: now, BlockedReason: blocked, ReviewFrom: nil,
 			DueOn: fields.due, StartOn: fields.start, Kind: fields.kind, EpicID: fields.epic,
-			WorkspaceID: workspaceID, ID: taskID,
+			KeepDueNotice: keepDueNotice(cur, fields.due, written),
+			WorkspaceID:   workspaceID, ID: taskID,
 		})
 		if err != nil {
 			return err
@@ -692,8 +776,17 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 				}
 			}
 		}
+		told := map[uuid.UUID]bool{}
+		if err := s.recordPeople(ctx, tx, q, row, written, &actorID, told); err != nil {
+			return err
+		}
 		if err := s.recordChanges(ctx, tx, q, cur, row, actorID); err != nil {
 			return err
+		}
+		if cur.Status != row.Status {
+			if err := s.notifyTurn(ctx, tx, cur.Status, row.Status, row, written.after, actorID, told); err != nil {
+				return err
+			}
 		}
 		out = taskFrom(row)
 		if err := fillRef(ctx, q, workspaceID, &out); err != nil {
@@ -721,53 +814,46 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 	return out, nil
 }
 
-// handBack applies the return for checking (ADR-0020) when the update
-// keeps the assignee: a task put in review goes to its author, and back in
-// progress to whoever worked on it before. Either one must still be able to
-// edit tasks; otherwise the assignee stays. It returns the assignee and
-// review_from to store.
-func (s *Service) handBack(ctx context.Context, q *store.Queries, cur store.Task, in Update) (*uuid.UUID, *uuid.UUID, error) {
-	assignee, from := in.AssigneeID, cur.ReviewFrom
-	if !sameID(in.AssigneeID, cur.AssigneeID) {
-		return assignee, from, nil // the caller chose who has it
+// updatePeople is the change of people an update asks for: People, the
+// one assignee of a client that knows one (Update.AssigneeID), and the
+// actor as the assignee of a task put in progress without one.
+func updatePeople(cur People, row store.Task, in Update, actorID uuid.UUID) (PeopleChange, error) {
+	var c PeopleChange
+	if in.People != nil {
+		c = *in.People
 	}
-	switch {
-	case closed(in.Status):
-		from = nil
-	case in.Status == StatusReview && cur.Status != StatusReview && cur.CreatedBy != nil && !sameID(cur.CreatedBy, cur.AssigneeID):
-		ok, err := s.mayEdit(ctx, q, cur.WorkspaceID, *cur.CreatedBy)
-		if err != nil || !ok {
-			return assignee, from, err
+	if !sameID(in.AssigneeID, firstOf(cur.Assignee)) {
+		if c.Assignee != nil {
+			return c, fmt.Errorf("%w: give the assignees in people or assignee_id, not both", ErrInvalid)
 		}
-		return cur.CreatedBy, cur.AssigneeID, nil
-	case in.Status == StatusInProgress && (cur.Status == StatusReview || cur.Status == StatusVerified) && from != nil:
-		ok, err := s.mayEdit(ctx, q, cur.WorkspaceID, *from)
-		if err != nil {
-			return nil, nil, err
+		ids := []uuid.UUID{}
+		if in.AssigneeID != nil {
+			ids = append(ids, *in.AssigneeID)
 		}
-		if ok {
-			assignee = from
-		}
-		from = nil
+		c.Assignee = &ids
 	}
-	return assignee, from, nil
+	if in.Status == StatusInProgress && row.Status != StatusInProgress {
+		next := cur.Assignee
+		if c.Assignee != nil {
+			next = *c.Assignee
+		}
+		if len(next) == 0 {
+			c.Assignee = &[]uuid.UUID{actorID}
+		}
+	}
+	return c, nil
 }
 
-// mayEdit reports whether userID is an active member whose role edits tasks.
-func (s *Service) mayEdit(ctx context.Context, q *store.Queries, workspaceID, userID uuid.UUID) (bool, error) {
-	role, err := q.EditorRole(ctx, store.EditorRoleParams{WorkspaceID: workspaceID, UserID: userID})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	return authz.Allowed(role, authz.TasksEdit), nil
+// keepDueNotice says whether the notices about the due date already sent
+// still hold: the task was open, and neither the date nor the people told
+// (dueRecipients) changed.
+func keepDueNotice(cur store.Task, due pgtype.Date, w peopleWrite) bool {
+	return cur.ClosedAt == nil && cur.DueOn == due && sameSet(dueRecipients(w.before), dueRecipients(w.after))
 }
 
-// recordChanges writes the activity of an update, tells the linked
-// conversations about a task closed or reopened, and notifies a new
-// assignee.
+// recordChanges writes the activity of an update and tells the linked
+// conversations about a task closed or reopened. The people are recorded
+// by recordPeople.
 func (s *Service) recordChanges(ctx context.Context, tx pgx.Tx, q *store.Queries, cur, row store.Task, actorID uuid.UUID) error {
 	actor := &actorID
 	if cur.Title != row.Title || cur.Body != row.Body {
@@ -807,16 +893,6 @@ func (s *Service) recordChanges(ctx context.Context, tx pgx.Tx, q *store.Queries
 		}
 		if _, err := s.addActivity(ctx, q, row, actor, kind, row.BlockedReason, nil); err != nil {
 			return err
-		}
-	}
-	if !sameID(cur.AssigneeID, row.AssigneeID) {
-		if _, err := s.addActivity(ctx, q, row, actor, "assignee", nil, map[string]any{"from": cur.AssigneeID, "to": row.AssigneeID}); err != nil {
-			return err
-		}
-		if row.AssigneeID != nil && *row.AssigneeID != actorID && !closed(row.Status) {
-			if err := s.notify(ctx, tx, row, NoticeAssigned, []uuid.UUID{*row.AssigneeID}); err != nil {
-				return err
-			}
 		}
 	}
 	if cur.Status != row.Status {
@@ -934,9 +1010,9 @@ func (s *Service) Delete(ctx context.Context, workspaceID, actorID, taskID uuid.
 type Activity struct {
 	ID      uuid.UUID
 	ActorID *uuid.UUID
-	// Kind is comment, created, status, assignee, queue, priority, topic,
-	// edited, linked, unlinked, files, tags, blocked, unblocked,
-	// link_added, link_removed or moved.
+	// Kind is comment, created, status, assignee (before ADR-0025), people,
+	// queue, priority, topic, edited, linked, unlinked, files, tags, blocked,
+	// unblocked, link_added, link_removed, moved, due, start, epic or kind.
 	Kind string
 	// Body is the text of a comment.
 	Body string
@@ -965,7 +1041,12 @@ type Activity struct {
 	Link       string
 	LinkTaskID *uuid.UUID
 	LinkRef    string
-	CreatedAt  time.Time
+	// Role, PeopleAdded and PeopleRemoved are of a "people" line: who
+	// joined and who left the role (ADR-0025).
+	Role          string
+	PeopleAdded   []uuid.UUID
+	PeopleRemoved []uuid.UUID
+	CreatedAt     time.Time
 }
 
 // Activity returns the feed of a task, oldest first.
@@ -1062,16 +1143,32 @@ func (s *Service) addActivity(
 	})
 }
 
-// notifyNew tells members about a new task: its assignee, or the members
-// of its queue when it has none. The creator is never told about their own
-// task.
-func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, actorID uuid.UUID) error {
-	if row.AssigneeID != nil {
-		if *row.AssigneeID == actorID {
-			return nil
+// notifyNew tells members about a new task: its people by role, and the
+// members of its queue when it has no assignee. The creator is never told
+// about their own task.
+func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, p People, actorID uuid.UUID) error {
+	told := map[uuid.UUID]bool{actorID: true}
+	for _, role := range []string{RoleAssignee, RoleResponsible, RoleTester, RoleReporter} {
+		var users []uuid.UUID
+		for _, id := range p.Of(role) {
+			if !told[id] {
+				users = append(users, id)
+				told[id] = true
+			}
 		}
-		return s.notify(ctx, tx, row, NoticeAssigned, []uuid.UUID{*row.AssigneeID})
+		if err := s.notify(ctx, tx, row, roleNotice[role], users); err != nil {
+			return err
+		}
 	}
+	if len(p.Assignee) > 0 {
+		return nil
+	}
+	return s.notifyQueue(ctx, tx, q, row, told)
+}
+
+// notifyQueue tells the members of the task's queue about a task without
+// an assignee, except those in told.
+func (s *Service) notifyQueue(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, told map[uuid.UUID]bool) error {
 	if row.QueueID == nil {
 		return nil
 	}
@@ -1081,7 +1178,7 @@ func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, ro
 	}
 	users := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
-		if id != actorID {
+		if !told[id] {
 			users = append(users, id)
 		}
 	}
@@ -1171,6 +1268,9 @@ func activityFrom(r store.TaskActivity) Activity {
 		Link           string      `json:"link"`
 		TaskID         *uuid.UUID  `json:"task_id"`
 		Ref            string      `json:"ref"`
+		Role           string      `json:"role"`
+		PeopleAdded    []uuid.UUID `json:"people_added"`
+		PeopleRemoved  []uuid.UUID `json:"people_removed"`
 	}
 	if json.Unmarshal(r.Meta, &meta) == nil {
 		out.FilesAdded, out.FilesRemoved = meta.Added, meta.Removed
@@ -1183,6 +1283,7 @@ func activityFrom(r store.TaskActivity) Activity {
 		}
 		out.Fields, out.ConversationID = meta.Fields, meta.ConversationID
 		out.Link, out.LinkTaskID, out.LinkRef = meta.Link, meta.TaskID, meta.Ref
+		out.Role, out.PeopleAdded, out.PeopleRemoved = meta.Role, meta.PeopleAdded, meta.PeopleRemoved
 	}
 	return out
 }

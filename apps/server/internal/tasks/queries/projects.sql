@@ -113,7 +113,7 @@ SELECT EXISTS (
 
 -- name: TaskVisible :one
 -- Whether the viewer sees the task (task_visible); no row: no such task.
-SELECT task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)::boolean AS visible
+SELECT task_visible(t.workspace_id, t.project_id, t.id, t.created_by, @viewer::uuid, @see_all::boolean)::boolean AS visible
 FROM tasks t WHERE t.workspace_id = @workspace_id AND t.id = @id;
 
 -- name: RemoveProjectMember :exec

@@ -951,6 +951,7 @@ const (
 	TaskActivityKindLinkRemoved TaskActivityKind = "link_removed"
 	TaskActivityKindLinked      TaskActivityKind = "linked"
 	TaskActivityKindMoved       TaskActivityKind = "moved"
+	TaskActivityKindPeople      TaskActivityKind = "people"
 	TaskActivityKindPriority    TaskActivityKind = "priority"
 	TaskActivityKindQueue       TaskActivityKind = "queue"
 	TaskActivityKindStart       TaskActivityKind = "start"
@@ -989,6 +990,8 @@ func (e TaskActivityKind) Valid() bool {
 	case TaskActivityKindLinked:
 		return true
 	case TaskActivityKindMoved:
+		return true
+	case TaskActivityKindPeople:
 		return true
 	case TaskActivityKindPriority:
 		return true
@@ -1209,6 +1212,30 @@ func (e TaskProjectIcon) Valid() bool {
 	case Rocket:
 		return true
 	case Server:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TaskRole.
+const (
+	TaskRoleAssignee    TaskRole = "assignee"
+	TaskRoleReporter    TaskRole = "reporter"
+	TaskRoleResponsible TaskRole = "responsible"
+	TaskRoleTester      TaskRole = "tester"
+)
+
+// Valid indicates whether the value is a known member of the TaskRole enum.
+func (e TaskRole) Valid() bool {
+	switch e {
+	case TaskRoleAssignee:
+		return true
+	case TaskRoleReporter:
+		return true
+	case TaskRoleResponsible:
+		return true
+	case TaskRoleTester:
 		return true
 	default:
 		return false
@@ -3142,6 +3169,8 @@ type TagList struct {
 
 // Task defines model for Task.
 type Task struct {
+	// AssigneeId The first of `people.assignee`, `null` when it is empty; it goes away (ADR-0025).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	AssigneeId *uuid.UUID `json:"assignee_id"`
 
 	// BlockedReason Set while an open task is blocked, with what blocks it; a mark over the status, not a step.
@@ -3181,7 +3210,10 @@ type Task struct {
 	Kind TaskKind `json:"kind"`
 
 	// Number The number in the project.
-	Number   int64        `json:"number"`
+	Number int64 `json:"number"`
+
+	// People The people of the task by role, in the order they were added; up to 10 in a role.
+	People   TaskPeople   `json:"people"`
 	Priority TaskPriority `json:"priority"`
 
 	// ProjectId The project (`GET /task-projects`, ADR-0022).
@@ -3210,9 +3242,12 @@ type Task struct {
 	Title  string      `json:"title"`
 
 	// TopicId The topic of questions (`GET /topics`); a task from a conversation takes the conversation's.
-	TopicId   *uuid.UUID `json:"topic_id"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	Version   int32      `json:"version"`
+	TopicId *uuid.UUID `json:"topic_id"`
+
+	// Turn Whose turn it is by the status (ADR-0025); empty for a closed task.
+	Turn      []uuid.UUID `json:"turn"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	Version   int32       `json:"version"`
 
 	// WaitingOn The open tasks that block this one (links `blocks`, ADR-0022), oldest link first. A
 	// task waits while this is not empty; the `blocked` filter takes these as well.
@@ -3258,6 +3293,16 @@ type TaskActivity struct {
 
 	// LinkTaskId On `link_added` and `link_removed`, the other task.
 	LinkTaskId *uuid.UUID `json:"link_task_id,omitempty"`
+
+	// PeopleAdded On `people`, the members given the `role`.
+	PeopleAdded *[]uuid.UUID `json:"people_added,omitempty"`
+
+	// PeopleRemoved On `people`, the members the `role` was taken from.
+	PeopleRemoved *[]uuid.UUID `json:"people_removed,omitempty"`
+
+	// Role A role of a person on a task (ADR-0025): `reporter` set the task and checks it when it has
+	// no testers, `assignee` does it, `tester` checks it in review, `responsible` answers for it.
+	Role *TaskRole `json:"role,omitempty"`
 
 	// TagsAdded On `tags`, the tags put on the task.
 	TagsAdded *[]uuid.UUID `json:"tags_added,omitempty"`
@@ -3398,6 +3443,8 @@ type TaskComment struct {
 
 // TaskCreate defines model for TaskCreate.
 type TaskCreate struct {
+	// AssigneeId The one assignee; not together with `people.assignee`.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	AssigneeId *uuid.UUID `json:"assignee_id,omitempty"`
 	Body       *string    `json:"body,omitempty"`
 
@@ -3415,8 +3462,11 @@ type TaskCreate struct {
 
 	// Kind `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
 	// Epics are not on the board; their status is set by hand.
-	Kind     *TaskKind     `json:"kind,omitempty"`
-	Priority *TaskPriority `json:"priority,omitempty"`
+	Kind *TaskKind `json:"kind,omitempty"`
+
+	// People The people of the task; the reporter is the caller when `reporter` is absent.
+	People   *TaskPeopleChange `json:"people,omitempty"`
+	Priority *TaskPriority     `json:"priority,omitempty"`
 
 	// ProjectId Absent or `null` — the topic's project, or the default one.
 	ProjectId *uuid.UUID `json:"project_id,omitempty"`
@@ -3637,7 +3687,7 @@ type TaskLinkRequest struct {
 
 // TaskMoveInput defines model for TaskMoveInput.
 type TaskMoveInput struct {
-	// AddAssigneeToProject Adds an assignee who is not a member to the target project; needs `tasks.manage`.
+	// AddAssigneeToProject Adds the assignee and the people of the task who are not members to the target project; needs `tasks.manage`.
 	AddAssigneeToProject *bool `json:"add_assignee_to_project,omitempty"`
 
 	// AssigneeId The assignee in the target project; `null` for none.
@@ -3655,6 +3705,23 @@ type TaskMoveInput struct {
 type TaskPage struct {
 	Items      []Task  `json:"items"`
 	NextCursor *string `json:"next_cursor"`
+}
+
+// TaskPeople The people of the task by role, in the order they were added; up to 10 in a role.
+type TaskPeople struct {
+	Assignee    []uuid.UUID `json:"assignee"`
+	Reporter    []uuid.UUID `json:"reporter"`
+	Responsible []uuid.UUID `json:"responsible"`
+	Tester      []uuid.UUID `json:"tester"`
+}
+
+// TaskPeopleChange Replaces the people of the roles given, active members, unique, up to 10 in a role; an absent
+// role keeps its people. In a closed project they are its members (ADR-0025).
+type TaskPeopleChange struct {
+	Assignee    *[]uuid.UUID `json:"assignee,omitempty"`
+	Reporter    *[]uuid.UUID `json:"reporter,omitempty"`
+	Responsible *[]uuid.UUID `json:"responsible,omitempty"`
+	Tester      *[]uuid.UUID `json:"tester,omitempty"`
 }
 
 // TaskPriority defines model for TaskPriority.
@@ -3766,6 +3833,10 @@ type TaskReplyDraft struct {
 	Text string `json:"text"`
 }
 
+// TaskRole A role of a person on a task (ADR-0025): `reporter` set the task and checks it when it has
+// no testers, `assignee` does it, `tester` checks it in review, `responsible` answers for it.
+type TaskRole string
+
 // TaskSettings defines model for TaskSettings.
 type TaskSettings struct {
 	// ConversationButton Which buttons a conversation shows: "Create task", "Create issue" (only with GitHub
@@ -3835,6 +3906,9 @@ type TaskTimelineLink struct {
 
 // TaskUpdate defines model for TaskUpdate.
 type TaskUpdate struct {
+	// AssigneeId The task's `assignee_id` as read keeps the assignees; another value replaces them with
+	// this one, or takes them all off with `null`, and is an error together with `people.assignee`.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	AssigneeId *uuid.UUID `json:"assignee_id"`
 
 	// BlockedReason Blocks the open task with this reason, or changes the reason; `""` unblocks it; absent
@@ -3849,9 +3923,12 @@ type TaskUpdate struct {
 	EpicId *string `json:"epic_id,omitempty"`
 
 	// Kind Absent keeps it. An epic with tasks does not become a task (`409 epic_has_tasks`).
-	Kind     *TaskKind    `json:"kind,omitempty"`
-	Priority TaskPriority `json:"priority"`
-	QueueId  *uuid.UUID   `json:"queue_id"`
+	Kind *TaskKind `json:"kind,omitempty"`
+
+	// People Absent keeps the people.
+	People   *TaskPeopleChange `json:"people,omitempty"`
+	Priority TaskPriority      `json:"priority"`
+	QueueId  *uuid.UUID        `json:"queue_id"`
 
 	// StartOn Sets the start (ADR-0024), `YYYY-MM-DD`, not after the due date; `""` takes it off; absent keeps it.
 	StartOn *string `json:"start_on,omitempty"`
@@ -4304,6 +4381,16 @@ type TaskDueFilter string
 // TaskEpicFilter defines model for TaskEpicFilter.
 type TaskEpicFilter = string
 
+// TaskMine defines model for TaskMine.
+type TaskMine = bool
+
+// TaskPerson defines model for TaskPerson.
+type TaskPerson = uuid.UUID
+
+// TaskPersonRole A role of a person on a task (ADR-0025): `reporter` set the task and checks it when it has
+// no testers, `assignee` does it, `tester` checks it in review, `responsible` answers for it.
+type TaskPersonRole = TaskRole
+
 // TaskProjectFilter defines model for TaskProjectFilter.
 type TaskProjectFilter = uuid.UUID
 
@@ -4506,8 +4593,19 @@ type ListTasksParams struct {
 	// Project A project of tasks (`GET /task-projects`); only its tasks.
 	Project *TaskProjectFilter `form:"project,omitempty" json:"project,omitempty"`
 
-	// Assignee `me`, `none` or a member id.
+	// Assignee `me`, `none` or a member id: by the assignees (ADR-0025).
 	Assignee *string `form:"assignee,omitempty" json:"assignee,omitempty"`
+
+	// Mine `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+	// task is open, in progress or verified; the testers, or the reporters when there are none, in
+	// review) and those the caller is responsible for, open ones.
+	Mine *TaskMine `form:"mine,omitempty" json:"mine,omitempty"`
+
+	// Person Tasks where this member has a role; `role` narrows it to one role.
+	Person *TaskPerson `form:"person,omitempty" json:"person,omitempty"`
+
+	// Role With `person`, the role they have; without `person` it is an error.
+	Role *TaskPersonRole `form:"role,omitempty" json:"role,omitempty"`
 
 	// Queue `none` or a queue id.
 	Queue *string `form:"queue,omitempty" json:"queue,omitempty"`
@@ -4562,8 +4660,19 @@ type GetTaskBoardParams struct {
 	// Project A project of tasks (`GET /task-projects`); only its tasks.
 	Project *TaskProjectFilter `form:"project,omitempty" json:"project,omitempty"`
 
-	// Assignee `me`, `none` or a member id.
+	// Assignee `me`, `none` or a member id: by the assignees (ADR-0025).
 	Assignee *string `form:"assignee,omitempty" json:"assignee,omitempty"`
+
+	// Mine `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+	// task is open, in progress or verified; the testers, or the reporters when there are none, in
+	// review) and those the caller is responsible for, open ones.
+	Mine *TaskMine `form:"mine,omitempty" json:"mine,omitempty"`
+
+	// Person Tasks where this member has a role; `role` narrows it to one role.
+	Person *TaskPerson `form:"person,omitempty" json:"person,omitempty"`
+
+	// Role With `person`, the role they have; without `person` it is an error.
+	Role *TaskPersonRole `form:"role,omitempty" json:"role,omitempty"`
 
 	// Queue `none` or a queue id.
 	Queue *string `form:"queue,omitempty" json:"queue,omitempty"`
@@ -4605,8 +4714,19 @@ type GetTaskFlowParams struct {
 	// Project A project of tasks (`GET /task-projects`); only its tasks.
 	Project *TaskProjectFilter `form:"project,omitempty" json:"project,omitempty"`
 
-	// Assignee `me`, `none` or a member id.
+	// Assignee `me`, `none` or a member id: by the assignees (ADR-0025).
 	Assignee *string `form:"assignee,omitempty" json:"assignee,omitempty"`
+
+	// Mine `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+	// task is open, in progress or verified; the testers, or the reporters when there are none, in
+	// review) and those the caller is responsible for, open ones.
+	Mine *TaskMine `form:"mine,omitempty" json:"mine,omitempty"`
+
+	// Person Tasks where this member has a role; `role` narrows it to one role.
+	Person *TaskPerson `form:"person,omitempty" json:"person,omitempty"`
+
+	// Role With `person`, the role they have; without `person` it is an error.
+	Role *TaskPersonRole `form:"role,omitempty" json:"role,omitempty"`
 
 	// Queue `none` or a queue id.
 	Queue *string `form:"queue,omitempty" json:"queue,omitempty"`
@@ -4632,8 +4752,19 @@ type GetTaskTimelineParams struct {
 	// Project A project of tasks (`GET /task-projects`); only its tasks.
 	Project *TaskProjectFilter `form:"project,omitempty" json:"project,omitempty"`
 
-	// Assignee `me`, `none` or a member id.
+	// Assignee `me`, `none` or a member id: by the assignees (ADR-0025).
 	Assignee *string `form:"assignee,omitempty" json:"assignee,omitempty"`
+
+	// Mine `true` — the caller's tasks (ADR-0025): those whose turn it is (the assignees while the
+	// task is open, in progress or verified; the testers, or the reporters when there are none, in
+	// review) and those the caller is responsible for, open ones.
+	Mine *TaskMine `form:"mine,omitempty" json:"mine,omitempty"`
+
+	// Person Tasks where this member has a role; `role` narrows it to one role.
+	Person *TaskPerson `form:"person,omitempty" json:"person,omitempty"`
+
+	// Role With `person`, the role they have; without `person` it is an error.
+	Role *TaskPersonRole `form:"role,omitempty" json:"role,omitempty"`
 
 	// Queue `none` or a queue id.
 	Queue *string `form:"queue,omitempty" json:"queue,omitempty"`
@@ -9714,6 +9845,45 @@ func (siw *ServerInterfaceWrapper) ListTasks(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// ------------- Optional query parameter "mine" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mine", r.URL.Query(), &params.Mine, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mine"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mine", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "person" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "person", r.URL.Query(), &params.Person, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "person"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "person", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "role" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "role", r.URL.Query(), &params.Role, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "role"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "role", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "queue" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "queue", r.URL.Query(), &params.Queue, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -9930,6 +10100,45 @@ func (siw *ServerInterfaceWrapper) GetTaskBoard(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// ------------- Optional query parameter "mine" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mine", r.URL.Query(), &params.Mine, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mine"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mine", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "person" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "person", r.URL.Query(), &params.Person, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "person"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "person", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "role" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "role", r.URL.Query(), &params.Role, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "role"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "role", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "queue" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "queue", r.URL.Query(), &params.Queue, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -10106,6 +10315,45 @@ func (siw *ServerInterfaceWrapper) GetTaskFlow(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// ------------- Optional query parameter "mine" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mine", r.URL.Query(), &params.Mine, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mine"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mine", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "person" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "person", r.URL.Query(), &params.Person, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "person"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "person", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "role" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "role", r.URL.Query(), &params.Role, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "role"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "role", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "queue" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "queue", r.URL.Query(), &params.Queue, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -10240,6 +10488,45 @@ func (siw *ServerInterfaceWrapper) GetTaskTimeline(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "assignee"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "assignee", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "mine" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mine", r.URL.Query(), &params.Mine, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mine"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mine", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "person" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "person", r.URL.Query(), &params.Person, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "person"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "person", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "role" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "role", r.URL.Query(), &params.Role, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "role"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "role", Err: err})
 		}
 		return
 	}
