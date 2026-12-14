@@ -354,9 +354,17 @@ func TestMCP_DueDatesAndEpics(t *testing.T) {
 	if len(page.Tasks) != 1 || page.Tasks[0].Ref != sub.Ref {
 		t.Fatalf("by epic: %+v", page.Tasks)
 	}
-	// "" takes the date and the epic off.
-	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "due_on": "", "epic": ""}, &got); msg != "" || got.DueOn != "" || got.Epic != "" {
-		t.Fatalf("cleared: %s %+v", msg, got)
+	// The start of the Gantt bar (ADR-0024), never after the due date.
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "2100-01-20"}, &got); msg != "" || got.StartOn != "2100-01-20" {
+		t.Fatalf("start: %s %+v", msg, got)
+	}
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "2100-02-01"}, nil); msg == "" {
+		t.Fatal("a start after the due date was taken")
+	}
+	// "" takes the dates and the epic off.
+	var cleared mcpTask
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "start_on": "", "due_on": "", "epic": ""}, &cleared); msg != "" || cleared.DueOn != "" || cleared.StartOn != "" || cleared.Epic != "" {
+		t.Fatalf("cleared: %s %+v", msg, cleared)
 	}
 	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "due_on": "завтра"}, nil); msg == "" {
 		t.Fatal("a date in words was taken")

@@ -59,37 +59,54 @@ export function DueChip({ task, className }: { task: Pick<Task, "due_on" | "due_
   );
 }
 
-/** The due date of the open task: a day picker and a clear button; each change is saved at once. */
-export function DueField({ task, disabled, onChange }: { task: Task; disabled: boolean; onChange: (due: string) => void }) {
-  const { t } = useTranslation();
+/** A day of the open task with a clear button; each change is saved at once. */
+function DayField({
+  label,
+  clearLabel,
+  value,
+  min = "2000-01-01",
+  max = "2100-12-31",
+  disabled,
+  danger,
+  onChange,
+}: {
+  label: string;
+  clearLabel: string;
+  value: string;
+  min?: string;
+  max?: string;
+  disabled: boolean;
+  danger?: boolean;
+  onChange: (day: string) => void;
+}) {
   const id = useId();
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{t("tasks.fields.due")}</Label>
+    <>
+      <Label htmlFor={id}>{label}</Label>
       <div className="flex items-center gap-1.5">
         <input
           id={id}
           type="date"
-          min="2000-01-01"
-          max="2100-12-31"
-          value={task.due_on ?? ""}
+          min={min}
+          max={max}
+          value={value}
           disabled={disabled}
           onChange={(e) => {
             const v = e.currentTarget.value;
-            if (v !== (task.due_on ?? "")) onChange(v);
+            if (v !== value) onChange(v);
           }}
           className={cn(
             "h-9 w-full min-w-0 rounded-lg border border-input bg-surface px-2.5 text-sm text-ink",
             "focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-55",
-            dueTone(task) === "overdue" && "border-danger text-danger",
+            danger && "border-danger text-danger",
           )}
         />
-        {task.due_on && (
+        {value && (
           <button
             type="button"
             disabled={disabled}
-            aria-label={t("tasks.due.clear")}
-            title={t("tasks.due.clear")}
+            aria-label={clearLabel}
+            title={clearLabel}
             onClick={() => onChange("")}
             className="grid size-9 shrink-0 place-items-center rounded-lg text-ink-3 hover:bg-hover hover:text-ink"
           >
@@ -97,7 +114,42 @@ export function DueField({ task, disabled, onChange }: { task: Task; disabled: b
           </button>
         )}
       </div>
+    </>
+  );
+}
+
+/** The due date of the open task: a day picker and a clear button, never before the start. */
+export function DueField({ task, disabled, onChange }: { task: Task; disabled: boolean; onChange: (due: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <DayField
+        label={t("tasks.fields.due")}
+        clearLabel={t("tasks.due.clear")}
+        value={task.due_on ?? ""}
+        min={task.start_on ?? undefined}
+        disabled={disabled}
+        danger={dueTone(task) === "overdue"}
+        onChange={onChange}
+      />
       {task.due_on && !isClosed(task.status) && <DueChip task={task} className="self-start" />}
+    </div>
+  );
+}
+
+/** The start of the open task (ADR-0024): where its bar on the Gantt chart begins, never after the due date. */
+export function StartField({ task, disabled, onChange }: { task: Task; disabled: boolean; onChange: (start: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <DayField
+        label={t("tasks.fields.start")}
+        clearLabel={t("tasks.start.clear")}
+        value={task.start_on ?? ""}
+        max={task.due_on ?? undefined}
+        disabled={disabled}
+        onChange={onChange}
+      />
     </div>
   );
 }

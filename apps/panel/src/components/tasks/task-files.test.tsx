@@ -41,6 +41,7 @@ const baseTask: Task = {
   blocked_reason: null,
   due_on: null,
   due_in_days: null,
+  start_on: null,
   kind: "task",
   epic: null,
   epic_progress: null,

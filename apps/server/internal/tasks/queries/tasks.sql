@@ -1,8 +1,8 @@
 -- name: InsertTask :one
 INSERT INTO tasks (id, workspace_id, project_id, number, queue_id, topic_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, status_changed_at,
-                   due_on, kind, epic_id)
+                   due_on, start_on, kind, epic_id)
 VALUES (@id, @workspace_id, @project_id, @number, sqlc.narg(queue_id), sqlc.narg(topic_id), @title, @body, 'open', @priority, sqlc.narg(assignee_id), sqlc.narg(created_by), @created_at, @created_at, @created_at,
-        sqlc.narg(due_on), @kind, sqlc.narg(epic_id))
+        sqlc.narg(due_on), sqlc.narg(start_on), @kind, sqlc.narg(epic_id))
 RETURNING *;
 
 -- name: GetTask :one
@@ -43,7 +43,7 @@ SET queue_id = sqlc.narg(queue_id), topic_id = sqlc.narg(topic_id), title = @tit
     assignee_id = sqlc.narg(assignee_id), closed_at = sqlc.narg(closed_at), updated_at = @updated_at,
     blocked_reason = sqlc.narg(blocked_reason), review_from = sqlc.narg(review_from),
     status_changed_at = CASE WHEN status = @status THEN status_changed_at ELSE @updated_at END,
-    due_on = sqlc.narg(due_on), kind = sqlc.arg(kind), epic_id = sqlc.narg(epic_id),
+    due_on = sqlc.narg(due_on), start_on = sqlc.narg(start_on), kind = sqlc.arg(kind), epic_id = sqlc.narg(epic_id),
     due_notice = CASE WHEN due_on IS NOT DISTINCT FROM sqlc.narg(due_on) AND assignee_id IS NOT DISTINCT FROM sqlc.narg(assignee_id)
                        AND closed_at IS NULL THEN due_notice END,
     version = version + 1

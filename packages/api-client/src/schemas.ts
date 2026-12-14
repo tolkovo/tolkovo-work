@@ -626,6 +626,7 @@ export const taskSchema = z.object({
   tag_ids: z.array(z.string()),
   due_on: z.string().nullable(),
   due_in_days: z.number().nullable(),
+  start_on: z.string().nullable(),
   kind: taskKindSchema,
   epic: z.object({ id: z.string(), ref: z.string().nullable(), title: z.string().nullable() }).nullable(),
   epic_progress: z.object({ total: z.number(), closed: z.number() }).nullable(),
@@ -648,6 +649,14 @@ export const taskBoardSchema = z.object({
     }) satisfies z.ZodType<Schemas["TaskBoardColumn"]>,
   ),
 }) satisfies z.ZodType<Schemas["TaskBoard"]>;
+
+/** The Gantt chart of tasks over a window of days, with the blocks links among them (ADR-0024). */
+export const taskTimelineSchema = z.object({
+  tasks: z.array(taskSchema),
+  links: z.array(z.object({ from: z.string(), to: z.string() }) satisfies z.ZodType<Schemas["TaskTimelineLink"]>),
+  today: z.string(),
+  truncated: z.boolean(),
+}) satisfies z.ZodType<Schemas["TaskTimeline"]>;
 
 export const taskFlowSchema = z.object({
   since: z.string(),
@@ -729,6 +738,7 @@ export const taskActivitySchema = z.object({
     "due",
     "epic",
     "kind",
+    "start",
   ]),
   body: z.string().optional(),
   from: z.string().optional(),

@@ -7,6 +7,7 @@ import {
   taskBoardSchema,
   taskBoardSettingsSchema,
   taskFlowSchema,
+  taskTimelineSchema,
   taskDraftSchema,
   taskPageSchema,
   taskProjectListSchema,
@@ -105,6 +106,21 @@ export type TaskBoardFilter = Omit<TaskFilter, "state" | "status" | "kind"> & { 
 /** The whole board in one answer, a column by status, so the counts agree. */
 export async function fetchTaskBoard(client: ApiClient, filter: TaskBoardFilter): Promise<TaskBoard> {
   return parseAnswer(taskBoardSchema, await unwrap(client.GET("/tasks/board", { params: { query: filter } })));
+}
+
+export type TaskTimeline = Schemas["TaskTimeline"];
+export type TaskTimelineLink = Schemas["TaskTimelineLink"];
+
+/** The Gantt chart (ADR-0024): a window of days `from`…`to` (at most 366) and the board's filters but the due date. */
+export type TaskTimelineFilter = Omit<TaskBoardFilter, "due" | "closed_days" | "canceled"> & {
+  from: string;
+  to: string;
+  state?: "open" | "all";
+};
+
+/** The tasks and epics whose bar touches the window, by due date, and the blocks links among them. */
+export async function fetchTaskTimeline(client: ApiClient, filter: TaskTimelineFilter): Promise<TaskTimeline> {
+  return parseAnswer(taskTimelineSchema, await unwrap(client.GET("/tasks/timeline", { params: { query: filter } })));
 }
 
 /** Soft limits and age thresholds of the board's open columns, the workspace's and the queues'. */

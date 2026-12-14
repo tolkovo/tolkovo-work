@@ -1607,7 +1607,8 @@
       "project": "Project",
       "due": "Due date",
       "kind": "Type",
-      "epic": "Epic"
+      "epic": "Epic",
+      "start": "Start"
     },
     "fieldsLabel": "Task fields",
     "loadError": "Could not load the tasks.",
@@ -1672,7 +1673,9 @@
       "toEpic": "Became an epic",
       "toTask": "Became a task",
       "epic": "Added to an epic",
-      "noEpic": "Taken out of its epic"
+      "noEpic": "Taken out of its epic",
+      "start": "Start: {date}",
+      "noStart": "Start removed"
     },
     "queueDeleted": "a deleted queue",
     "comment": "Comment",
@@ -1717,7 +1720,8 @@
       "label": "Section view",
       "list": "List",
       "board": "Board",
-      "flow": "Flow"
+      "flow": "Flow",
+      "gantt": "Timeline"
     },
     "board": {
       "label": "Task board",
@@ -1983,6 +1987,42 @@
       "all": "All epics",
       "outside": "Out of epics",
       "epicsOnly": "Epics only"
+    },
+    "start": {
+      "clear": "Remove start"
+    },
+    "gantt": {
+      "label": "Timeline of due dates",
+      "rows": "Tasks on the scale",
+      "task": "Task",
+      "group": {
+        "label": "Grouping",
+        "epic": "By epic",
+        "none": "One list",
+        "assignee": "By assignee"
+      },
+      "zoom": {
+        "label": "Scale",
+        "day": "Days",
+        "week": "Weeks",
+        "month": "Months"
+      },
+      "earlier": "Earlier",
+      "later": "Later",
+      "today": "Today",
+      "closed": "Closed",
+      "noEpic": "Outside epics",
+      "unassigned": "Unassigned",
+      "empty": "No tasks with a due date in this window. Move the window or give a task below a due date.",
+      "truncated": "Showing the first 500 tasks. Narrow the window or the filters.",
+      "bar": "{ref} {title}",
+      "dates": "{start} – {end}",
+      "moved": "{ref}: {start} – {end}",
+      "dropped": "{ref}: due {date}",
+      "keys": "← → move · Shift — due date · Alt — start · Enter — open",
+      "undated": "No due date",
+      "undatedHint": "Drag a task onto the scale: that day becomes its due date",
+      "undatedEmpty": "Every open task has a due date"
     }
   },
   "notifications": {

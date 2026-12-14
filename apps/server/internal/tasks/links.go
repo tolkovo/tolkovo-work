@@ -402,7 +402,7 @@ func (s *Service) CloseAsDuplicate(ctx context.Context, workspaceID uuid.UUID, v
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: cur.QueueID, TopicID: cur.TopicID, Title: cur.Title, Body: cur.Body, Status: StatusCanceled, Priority: cur.Priority,
 			AssigneeID: cur.AssigneeID, ClosedAt: &now, UpdatedAt: now, BlockedReason: nil, ReviewFrom: nil,
-			DueOn: cur.DueOn, Kind: cur.Kind, EpicID: cur.EpicID,
+			DueOn: cur.DueOn, StartOn: cur.StartOn, Kind: cur.Kind, EpicID: cur.EpicID,
 			WorkspaceID: workspaceID, ID: taskID,
 		})
 		if err != nil {

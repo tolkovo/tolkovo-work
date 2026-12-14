@@ -1,5 +1,7 @@
 import type { Task, TaskDue, TaskFilter, TaskPriority, TaskStatus, TaskUpdate } from "@tolkovo/api-client";
 
+import { GANTT_GROUPS, GANTT_ZOOMS, type GanttGroup, type GanttZoom } from "./gantt";
+
 /** The tasks section (ADR-0015, docs/04 §3.6): views of the list, kept in the URL. */
 
 export const TASK_VIEWS = ["mine", "open", "unassigned", "closed", "all"] as const;
@@ -8,8 +10,8 @@ export type TaskView = (typeof TASK_VIEWS)[number];
 export const TASK_STATUSES: readonly TaskStatus[] = ["open", "in_progress", "review", "verified", "done", "canceled"];
 export const TASK_PRIORITIES: readonly TaskPriority[] = ["urgent", "high", "normal", "low"];
 
-/** The section as a list with the open task beside it, as the board, or its flow metrics (ADR-0019). */
-export const TASK_LAYOUTS = ["list", "board", "flow"] as const;
+/** The section as a list with the open task beside it, as the board, its flow metrics (ADR-0019) or the Gantt chart (ADR-0024). */
+export const TASK_LAYOUTS = ["list", "board", "gantt", "flow"] as const;
 export type TaskLayout = (typeof TASK_LAYOUTS)[number];
 
 /** Swimlanes of the board (ADR-0019, K2): cards grouped by who, which queue or how urgent. */
@@ -39,6 +41,14 @@ export type TasksSearch = {
   days?: FlowDays;
   /** On the board, the open task takes the whole page instead of the side panel. */
   full?: true;
+  /** The Gantt chart (ADR-0024): rows by epic (by default), in one list or by assignee. */
+  group?: GanttGroup;
+  /** The scale of the chart: days (by default), weeks or months. */
+  zoom?: GanttZoom;
+  /** The first day of the chart's window, `YYYY-MM-DD`; absent: around today. */
+  from?: string;
+  /** The chart shows closed tasks too. */
+  closed?: true;
 };
 
 /** The search for links that lead away from the open task: `full` belongs to that task only. */
@@ -67,6 +77,10 @@ export function validateTasksSearch(search: Record<string, unknown>): TasksSearc
   if (typeof search.epic === "string" && /^(none|[0-9a-f-]{36})$/.test(search.epic)) out.epic = search.epic;
   if (typeof search.due === "string" && (TASK_DUE_FILTERS as readonly string[]).includes(search.due)) out.due = search.due as TaskDue;
   if (typeof search.q === "string" && search.q.trim() !== "") out.q = search.q.slice(0, 100);
+  if (typeof search.group === "string" && (GANTT_GROUPS as readonly string[]).includes(search.group)) out.group = search.group as GanttGroup;
+  if (typeof search.zoom === "string" && (GANTT_ZOOMS as readonly string[]).includes(search.zoom)) out.zoom = search.zoom as GanttZoom;
+  if (typeof search.from === "string" && /^(19|20|21)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(search.from)) out.from = search.from;
+  if (search.closed === true || search.closed === "true") out.closed = true;
   const days = Number(search.days);
   if ((FLOW_DAYS as readonly number[]).includes(days)) out.days = days as FlowDays;
   return out;
