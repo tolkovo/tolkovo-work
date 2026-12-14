@@ -327,3 +327,41 @@ func TestMCP_ScopesAndProtocol(t *testing.T) {
 	wantProblem(t, agent.c.do(http.MethodPost, "/api/v1/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"},
 		bearer(agent.secret), header("Origin", "https://evil.example")), http.StatusForbidden, "cross_origin")
 }
+
+// An agent sets due dates and groups tasks in an epic (ADR-0023).
+func TestMCP_DueDatesAndEpics(t *testing.T) {
+	in := setupInbox(t)
+	e, op := in.e, in.op
+	agent := &mcpAgent{t: t, c: e.client(), secret: issueToken(t, op, "Claude Code", "tasks:write").Secret}
+
+	var epic, sub mcpTask
+	if msg := agent.call("create_task", map[string]any{"title": "Оплата картой", "kind": "epic"}, &epic); msg != "" {
+		t.Fatalf("create epic: %s", msg)
+	}
+	if msg := agent.call("create_task", map[string]any{"title": "Форма карты", "epic": epic.Ref, "due_on": "2100-01-31", "assignee": "me"}, &sub); msg != "" {
+		t.Fatalf("create subtask: %s", msg)
+	}
+	if sub.Epic != epic.Ref || sub.DueOn != "2100-01-31" || sub.DueInDays == nil || *sub.DueInDays <= 0 || sub.Kind != "task" {
+		t.Fatalf("subtask: %+v", sub)
+	}
+	var got mcpTask
+	agent.call("get_task", map[string]any{"number": epic.Ref}, &got)
+	if got.Kind != "epic" || got.Progress == nil || got.Progress.Total != 1 || got.Progress.Closed != 0 {
+		t.Fatalf("epic: %+v", got)
+	}
+	var page struct{ Tasks []mcpTask }
+	agent.call("list_tasks", map[string]any{"epic": epic.Ref, "assignee": "anyone"}, &page)
+	if len(page.Tasks) != 1 || page.Tasks[0].Ref != sub.Ref {
+		t.Fatalf("by epic: %+v", page.Tasks)
+	}
+	// "" takes the date and the epic off.
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "due_on": "", "epic": ""}, &got); msg != "" || got.DueOn != "" || got.Epic != "" {
+		t.Fatalf("cleared: %s %+v", msg, got)
+	}
+	if msg := agent.call("update_task", map[string]any{"number": sub.Ref, "due_on": "завтра"}, nil); msg == "" {
+		t.Fatal("a date in words was taken")
+	}
+	if msg := agent.call("create_task", map[string]any{"title": "x", "epic": sub.Ref}, nil); msg == "" {
+		t.Fatal("a task was taken as an epic")
+	}
+}

@@ -13,7 +13,7 @@ import (
 )
 
 const blockedBy = `-- name: BlockedBy :many
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, task_waiting(t.workspace_id, t.id)::boolean AS waiting
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id, task_waiting(t.workspace_id, t.id)::boolean AS waiting
 FROM tasks t
 JOIN task_links l ON l.workspace_id = t.workspace_id AND l.to_task_id = t.id
 WHERE l.workspace_id = $1 AND l.from_task_id = $2 AND l.kind = 'blocks' AND t.closed_at IS NULL
@@ -60,6 +60,10 @@ func (q *Queries) BlockedBy(ctx context.Context, arg BlockedByParams) ([]Blocked
 			&i.Task.BlockedReason,
 			&i.Task.ReviewFrom,
 			&i.Task.ProjectID,
+			&i.Task.DueOn,
+			&i.Task.DueNotice,
+			&i.Task.Kind,
+			&i.Task.EpicID,
 			&i.Waiting,
 		); err != nil {
 			return nil, err

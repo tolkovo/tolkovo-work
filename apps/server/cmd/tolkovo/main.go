@@ -293,6 +293,16 @@ func startWorker(
 	widget.New(pool, widget.Options{Inbox: convs, Files: store, Log: log}).AddWorkers(workers, sys.Pool())
 	// Files of tasks no task holds are deleted.
 	worktasks.AddWorkers(workers, sys.Pool())
+	// Assignees hear of tasks due soon or overdue (ADR-0023): in the panel,
+	// and in Telegram through the notifications bot. Its own service: the
+	// tasks the bot creates here notify nobody in Telegram, as before.
+	dueOpts := tasks.Options{Log: log}
+	if sealer != nil {
+		dueNotifs := notifications.New(pool, nil)
+		dueNotifs.SetTelegram(notifications.TelegramOptions{Sealer: sealer, Jobs: inserter, Log: log})
+		dueOpts.Notifier = dueNotifs
+	}
+	tasks.New(pool, dueOpts).AddDueWorker(workers, sys.Pool())
 	chans.AddWorkers(workers)
 	reports.AddWorkers(workers, sys.Pool())
 	integ.AddWorkers(workers)
@@ -306,6 +316,7 @@ func startWorker(
 	periodic := []*river.PeriodicJob{
 		outbox.PrunePeriodic(), channels.PruneLoginsPeriodic(), ingest.CleanupPeriodic(), widget.PruneSessionsPeriodic(),
 		widget.CleanupUploadsPeriodic(), ai.ClearTextsPeriodic(), tasks.CleanupFilesPeriodic(),
+		tasks.DueNoticesPeriodic(),
 	}
 	if err := addMailWorkers(workers, cfg, pool, redisClient, log); err != nil {
 		return err

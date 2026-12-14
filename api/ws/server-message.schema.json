@@ -339,7 +339,9 @@
             "project_id": { "$ref": "#/$defs/uuid", "description": "The task's project (ADR-0022). A member who does not see the task gets 404 on fetching it." },
             "assignee_id": { "$ref": "#/$defs/nullableUuid" },
             "actor_id": { "$ref": "#/$defs/nullableUuid", "description": "Who made the change; null for the AI bot, which creates tasks it collected (ADR-0018)." },
-            "assigned": { "type": "boolean", "description": "This change gave the task to assignee_id: their panel may tell them, unless they did it themselves (actor_id)." }
+            "assigned": { "type": "boolean", "description": "This change gave the task to assignee_id: their panel may tell them, unless they did it themselves (actor_id)." },
+            "unblocked": { "type": "boolean", "description": "The task waits for nothing now (ADR-0022): the assignee's panel may tell them, unless they did it themselves." },
+            "due_notice": { "enum": ["due_soon", "overdue"], "description": "The task is due today or tomorrow, or is overdue (ADR-0023): the assignee's panel tells them, once a task. Absent on other changes." }
           }
         }
       }

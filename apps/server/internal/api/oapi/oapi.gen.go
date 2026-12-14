@@ -942,8 +942,11 @@ const (
 	TaskActivityKindBlocked     TaskActivityKind = "blocked"
 	TaskActivityKindComment     TaskActivityKind = "comment"
 	TaskActivityKindCreated     TaskActivityKind = "created"
+	TaskActivityKindDue         TaskActivityKind = "due"
 	TaskActivityKindEdited      TaskActivityKind = "edited"
+	TaskActivityKindEpic        TaskActivityKind = "epic"
 	TaskActivityKindFiles       TaskActivityKind = "files"
+	TaskActivityKindKind        TaskActivityKind = "kind"
 	TaskActivityKindLinkAdded   TaskActivityKind = "link_added"
 	TaskActivityKindLinkRemoved TaskActivityKind = "link_removed"
 	TaskActivityKindLinked      TaskActivityKind = "linked"
@@ -968,9 +971,15 @@ func (e TaskActivityKind) Valid() bool {
 		return true
 	case TaskActivityKindCreated:
 		return true
+	case TaskActivityKindDue:
+		return true
 	case TaskActivityKindEdited:
 		return true
+	case TaskActivityKindEpic:
+		return true
 	case TaskActivityKindFiles:
+		return true
+	case TaskActivityKindKind:
 		return true
 	case TaskActivityKindLinkAdded:
 		return true
@@ -1074,6 +1083,24 @@ func (e TaskDraftDraftedBy) Valid() bool {
 	case TaskDraftDraftedByAi:
 		return true
 	case TaskDraftDraftedByTemplate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TaskKind.
+const (
+	TaskKindEpic TaskKind = "epic"
+	TaskKindTask TaskKind = "task"
+)
+
+// Valid indicates whether the value is a known member of the TaskKind enum.
+func (e TaskKind) Valid() bool {
+	switch e {
+	case TaskKindEpic:
+		return true
+	case TaskKindTask:
 		return true
 	default:
 		return false
@@ -1359,6 +1386,27 @@ func (e WidgetSessionIdentity) Valid() bool {
 	}
 }
 
+// Defines values for TaskDueFilter.
+const (
+	TaskDueFilterNone    TaskDueFilter = "none"
+	TaskDueFilterOverdue TaskDueFilter = "overdue"
+	TaskDueFilterSoon    TaskDueFilter = "soon"
+)
+
+// Valid indicates whether the value is a known member of the TaskDueFilter enum.
+func (e TaskDueFilter) Valid() bool {
+	switch e {
+	case TaskDueFilterNone:
+		return true
+	case TaskDueFilterOverdue:
+		return true
+	case TaskDueFilterSoon:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListTasksParamsState.
 const (
 	ListTasksParamsStateClosed ListTasksParamsState = "closed"
@@ -1377,6 +1425,27 @@ func (e ListTasksParamsState) Valid() bool {
 	}
 }
 
+// Defines values for ListTasksParamsDue.
+const (
+	ListTasksParamsDueNone    ListTasksParamsDue = "none"
+	ListTasksParamsDueOverdue ListTasksParamsDue = "overdue"
+	ListTasksParamsDueSoon    ListTasksParamsDue = "soon"
+)
+
+// Valid indicates whether the value is a known member of the ListTasksParamsDue enum.
+func (e ListTasksParamsDue) Valid() bool {
+	switch e {
+	case ListTasksParamsDueNone:
+		return true
+	case ListTasksParamsDueOverdue:
+		return true
+	case ListTasksParamsDueSoon:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListTasksParamsSort.
 const (
 	Flow   ListTasksParamsSort = "flow"
@@ -1389,6 +1458,27 @@ func (e ListTasksParamsSort) Valid() bool {
 	case Flow:
 		return true
 	case Number:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetTaskBoardParamsDue.
+const (
+	GetTaskBoardParamsDueNone    GetTaskBoardParamsDue = "none"
+	GetTaskBoardParamsDueOverdue GetTaskBoardParamsDue = "overdue"
+	GetTaskBoardParamsDueSoon    GetTaskBoardParamsDue = "soon"
+)
+
+// Valid indicates whether the value is a known member of the GetTaskBoardParamsDue enum.
+func (e GetTaskBoardParamsDue) Valid() bool {
+	switch e {
+	case GetTaskBoardParamsDueNone:
+		return true
+	case GetTaskBoardParamsDueOverdue:
+		return true
+	case GetTaskBoardParamsDueSoon:
 		return true
 	default:
 		return false
@@ -3048,9 +3138,26 @@ type Task struct {
 	// CreatedBy `null` when the author is no longer a member, or the AI bot created the task from a conversation (ADR-0018).
 	CreatedBy *uuid.UUID `json:"created_by"`
 
+	// DueInDays Days from the workspace's today to `due_on`: negative when overdue, 0 today, 1 tomorrow.
+	// `null` for a closed task or one without a due date.
+	DueInDays *int `json:"due_in_days"`
+
+	// DueOn The day the task is due (ADR-0023); it is overdue once that day is over in the workspace's time zone.
+	DueOn *openapi_types.Date `json:"due_on"`
+
+	// Epic The epic the task belongs to; `null` for none.
+	Epic *TaskEpic `json:"epic"`
+
+	// EpicProgress Of an epic, how many tasks it has and how many are closed, hidden ones too; `null` for a task.
+	EpicProgress *TaskEpicProgress `json:"epic_progress"`
+
 	// Files Files of the description, in the order they came; empty in lists.
 	Files []TaskFile `json:"files"`
 	Id    uuid.UUID  `json:"id"`
+
+	// Kind `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
+	// Epics are not on the board; their status is set by hand.
+	Kind TaskKind `json:"kind"`
 
 	// Number The number in the project.
 	Number   int64        `json:"number"`
@@ -3111,7 +3218,8 @@ type TaskActivity struct {
 	// FilesRemoved On `files`
 	FilesRemoved *int `json:"files_removed,omitempty"`
 
-	// From The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`); empty for none.
+	// From The value a change moved from (a status, a priority, a member, queue or topic id, the old ref on `moved`,
+	// a date `YYYY-MM-DD` on `due`, an epic id on `epic`, `task` or `epic` on `kind`); empty for none.
 	From *string          `json:"from,omitempty"`
 	Id   uuid.UUID        `json:"id"`
 	Kind TaskActivityKind `json:"kind"`
@@ -3272,8 +3380,18 @@ type TaskCreate struct {
 	// ConversationId The conversation the task is created from.
 	ConversationId *uuid.UUID `json:"conversation_id,omitempty"`
 
+	// DueOn The day the task is due, 2000-01-01 to 2100-12-31; a past day makes it overdue at once.
+	DueOn *openapi_types.Date `json:"due_on,omitempty"`
+
+	// EpicId An epic of the task's project the caller sees, with fewer than 200 tasks; not for an epic.
+	EpicId *uuid.UUID `json:"epic_id,omitempty"`
+
 	// FileIds Uploaded files (`POST /task-files`) for the description.
-	FileIds  *[]uuid.UUID  `json:"file_ids,omitempty"`
+	FileIds *[]uuid.UUID `json:"file_ids,omitempty"`
+
+	// Kind `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
+	// Epics are not on the board; their status is set by hand.
+	Kind     *TaskKind     `json:"kind,omitempty"`
 	Priority *TaskPriority `json:"priority,omitempty"`
 
 	// ProjectId Absent or `null` — the topic's project, or the default one.
@@ -3312,6 +3430,24 @@ type TaskDuplicateInput struct {
 
 	// Version The version of the task the caller read.
 	Version int32 `json:"version"`
+}
+
+// TaskEpic defines model for TaskEpic.
+type TaskEpic struct {
+	Id uuid.UUID `json:"id"`
+
+	// Ref `null` when the caller does not see the epic.
+	Ref *string `json:"ref"`
+
+	// Title `null` when the caller does not see the epic.
+	Title *string `json:"title"`
+}
+
+// TaskEpicProgress defines model for TaskEpicProgress.
+type TaskEpicProgress struct {
+	// Closed Done or canceled.
+	Closed int64 `json:"closed"`
+	Total  int64 `json:"total"`
 }
 
 // TaskFile defines model for TaskFile.
@@ -3418,6 +3554,10 @@ type TaskFlowWeek struct {
 	Done int                `json:"done"`
 	Week openapi_types.Date `json:"week"`
 }
+
+// TaskKind `epic` gathers tasks of its project, one level deep: an epic is in no epic (ADR-0023).
+// Epics are not on the board; their status is set by hand.
+type TaskKind string
 
 // TaskLink defines model for TaskLink.
 type TaskLink struct {
@@ -3650,10 +3790,19 @@ type TaskUpdate struct {
 
 	// BlockedReason Blocks the open task with this reason, or changes the reason; `""` unblocks it; absent
 	// keeps the mark. Closing the task unblocks it.
-	BlockedReason *string      `json:"blocked_reason,omitempty"`
-	Body          string       `json:"body"`
-	Priority      TaskPriority `json:"priority"`
-	QueueId       *uuid.UUID   `json:"queue_id"`
+	BlockedReason *string `json:"blocked_reason,omitempty"`
+	Body          string  `json:"body"`
+
+	// DueOn Sets the due date, `YYYY-MM-DD`; `""` takes it off; absent keeps it.
+	DueOn *string `json:"due_on,omitempty"`
+
+	// EpicId Puts the task in an epic of its project the caller sees; `""` takes it out of its epic; absent keeps it.
+	EpicId *string `json:"epic_id,omitempty"`
+
+	// Kind Absent keeps it. An epic with tasks does not become a task (`409 epic_has_tasks`).
+	Kind     *TaskKind    `json:"kind,omitempty"`
+	Priority TaskPriority `json:"priority"`
+	QueueId  *uuid.UUID   `json:"queue_id"`
 
 	// Status `open`: new; `in_progress`: someone works on it; `review`: on the dev server, being checked;
 	// `verified`: checked, waits for production; `done`: in production; `canceled`: will not be done.
@@ -4097,6 +4246,12 @@ type MessageId = uuid.UUID
 // ReportToken defines model for ReportToken.
 type ReportToken = string
 
+// TaskDueFilter defines model for TaskDueFilter.
+type TaskDueFilter string
+
+// TaskEpicFilter defines model for TaskEpicFilter.
+type TaskEpicFilter = string
+
 // TaskProjectFilter defines model for TaskProjectFilter.
 type TaskProjectFilter = uuid.UUID
 
@@ -4317,6 +4472,16 @@ type ListTasksParams struct {
 	// Blocked `true` only the blocked tasks, `false` only the others.
 	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
 
+	// Kind Only tasks or only epics (ADR-0023); both when absent.
+	Kind *TaskKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Epic `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023).
+	Epic *TaskEpicFilter `form:"epic,omitempty" json:"epic,omitempty"`
+
+	// Due `overdue`: open tasks past their due date; `soon`: open tasks due today or tomorrow;
+	// `none`: tasks without a due date. Today is the workspace's, in its time zone (ADR-0023).
+	Due *ListTasksParamsDue `form:"due,omitempty" json:"due,omitempty"`
+
 	// Sort `number` (newest first, the default) or `flow`: the order of a column of the board
 	// (`GET /tasks/board`), which takes `status` and no `state`.
 	Sort *ListTasksParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
@@ -4333,6 +4498,9 @@ type ListTasksParams struct {
 
 // ListTasksParamsState defines parameters for ListTasks.
 type ListTasksParamsState string
+
+// ListTasksParamsDue defines parameters for ListTasks.
+type ListTasksParamsDue string
 
 // ListTasksParamsSort defines parameters for ListTasks.
 type ListTasksParamsSort string
@@ -4360,12 +4528,22 @@ type GetTaskBoardParams struct {
 	// Blocked `true` only the blocked tasks, `false` only the others.
 	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
 
+	// Epic `none` (tasks out of epics) or an epic id: only its tasks (ADR-0023).
+	Epic *TaskEpicFilter `form:"epic,omitempty" json:"epic,omitempty"`
+
+	// Due `overdue`: open tasks past their due date; `soon`: open tasks due today or tomorrow;
+	// `none`: tasks without a due date. Today is the workspace's, in its time zone (ADR-0023).
+	Due *GetTaskBoardParamsDue `form:"due,omitempty" json:"due,omitempty"`
+
 	// ClosedDays How many days back closed tasks of the board reach, 1–90; 14 when absent.
 	ClosedDays *ClosedDays `form:"closed_days,omitempty" json:"closed_days,omitempty"`
 
 	// Canceled Adds the column of tasks canceled in the last `closed_days` days.
 	Canceled *bool `form:"canceled,omitempty" json:"canceled,omitempty"`
 }
+
+// GetTaskBoardParamsDue defines parameters for GetTaskBoard.
+type GetTaskBoardParamsDue string
 
 // GetTaskFlowParams defines parameters for GetTaskFlow.
 type GetTaskFlowParams struct {
@@ -9501,6 +9679,45 @@ func (siw *ServerInterfaceWrapper) ListTasks(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "epic" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "epic", r.URL.Query(), &params.Epic, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "epic"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "epic", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "due" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "due", r.URL.Query(), &params.Due, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "due"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "due", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "sort" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -9674,6 +9891,32 @@ func (siw *ServerInterfaceWrapper) GetTaskBoard(w http.ResponseWriter, r *http.R
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocked"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "epic" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "epic", r.URL.Query(), &params.Epic, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "epic"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "epic", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "due" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "due", r.URL.Query(), &params.Due, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "due"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "due", Err: err})
 		}
 		return
 	}

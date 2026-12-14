@@ -111,7 +111,7 @@ WITH ranked AS (
                CASE WHEN t.closed_at IS NULL THEN t.id END,
                t.status_changed_at DESC, t.id DESC) AS pos
     FROM tasks t
-    WHERE t.workspace_id = $1
+    WHERE t.workspace_id = $1 AND t.kind = 'task'
       AND (t.closed_at IS NULL OR (t.status_changed_at >= $3::timestamptz AND (t.status = 'done' OR $4::boolean)))
       AND ($5::uuid IS NULL OR t.project_id = $5::uuid)
       AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $6::uuid, $7::boolean)
@@ -122,12 +122,18 @@ WITH ranked AS (
       AND ($12::uuid IS NULL OR t.topic_id = $12::uuid)
       AND (NOT $13::boolean OR t.topic_id IS NULL)
       AND ($14::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = $14::boolean)
-      AND ($15::uuid IS NULL OR EXISTS (
+      AND ($15::uuid IS NULL OR t.epic_id = $15::uuid)
+      AND (NOT $16::boolean OR t.epic_id IS NULL)
+      AND ($17::text = ''
+           OR ($17::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < $18::date)
+           OR ($17::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN $18::date AND $19::date)
+           OR ($17::text = 'none' AND t.due_on IS NULL))
+      AND ($20::uuid IS NULL OR EXISTS (
            SELECT 1 FROM task_tag_links l
-           WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $15::uuid))
-      AND ($16::text = '' OR t.title ILIKE '%' || $16::text || '%' OR t.number::text = $16::text OR t.id = $17::uuid)
+           WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $20::uuid))
+      AND ($21::text = '' OR t.title ILIKE '%' || $21::text || '%' OR t.number::text = $21::text OR t.id = $22::uuid)
 )
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, r.column_count
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id, r.column_count
 FROM ranked r
 JOIN tasks t ON t.workspace_id = $1 AND t.id = r.id
 WHERE r.pos <= $2::bigint
@@ -149,6 +155,11 @@ type BoardTasksParams struct {
 	TopicID     *uuid.UUID
 	NoTopic     bool
 	Blocked     pgtype.Bool
+	EpicID      *uuid.UUID
+	NoEpic      bool
+	Due         string
+	Today       pgtype.Date
+	SoonUntil   pgtype.Date
 	TagID       *uuid.UUID
 	Query       string
 	RefID       *uuid.UUID
@@ -163,7 +174,8 @@ type BoardTasksRow struct {
 // order of its column, with the size of the column. An open column puts the
 // most urgent first, then the one standing longest in it; done and canceled
 // hold the tasks closed since closed_since, the latest first, and canceled
-// only when asked. The filters are those of ListTasks.
+// only when asked. The filters are those of ListTasks; epics are not on
+// the board (ADR-0023).
 func (q *Queries) BoardTasks(ctx context.Context, arg BoardTasksParams) ([]BoardTasksRow, error) {
 	rows, err := q.db.Query(ctx, boardTasks,
 		arg.WorkspaceID,
@@ -180,6 +192,11 @@ func (q *Queries) BoardTasks(ctx context.Context, arg BoardTasksParams) ([]Board
 		arg.TopicID,
 		arg.NoTopic,
 		arg.Blocked,
+		arg.EpicID,
+		arg.NoEpic,
+		arg.Due,
+		arg.Today,
+		arg.SoonUntil,
 		arg.TagID,
 		arg.Query,
 		arg.RefID,
@@ -211,6 +228,10 @@ func (q *Queries) BoardTasks(ctx context.Context, arg BoardTasksParams) ([]Board
 			&i.Task.BlockedReason,
 			&i.Task.ReviewFrom,
 			&i.Task.ProjectID,
+			&i.Task.DueOn,
+			&i.Task.DueNotice,
+			&i.Task.Kind,
+			&i.Task.EpicID,
 			&i.ColumnCount,
 		); err != nil {
 			return nil, err
@@ -276,7 +297,7 @@ func (q *Queries) ConversationCounts(ctx context.Context, arg ConversationCounts
 
 const conversationTasks = `-- name: ConversationTasks :many
 
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id,
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id,
        task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $1::uuid, $2::boolean)::boolean AS visible
 FROM tasks t
 JOIN task_conversations l ON l.workspace_id = t.workspace_id AND l.task_id = t.id
@@ -333,6 +354,10 @@ func (q *Queries) ConversationTasks(ctx context.Context, arg ConversationTasksPa
 			&i.Task.BlockedReason,
 			&i.Task.ReviewFrom,
 			&i.Task.ProjectID,
+			&i.Task.DueOn,
+			&i.Task.DueNotice,
+			&i.Task.Kind,
+			&i.Task.EpicID,
 			&i.Visible,
 		); err != nil {
 			return nil, err
@@ -555,7 +580,7 @@ func (q *Queries) DetachTaskFile(ctx context.Context, arg DetachTaskFileParams) 
 }
 
 const doneTask = `-- name: DoneTask :many
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id FROM tasks t
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id FROM tasks t
 JOIN task_conversations l ON l.workspace_id = t.workspace_id AND l.task_id = t.id
 WHERE l.workspace_id = $1 AND l.conversation_id = $2 AND t.status = 'done'
 ORDER BY t.closed_at DESC, t.id DESC
@@ -598,6 +623,10 @@ func (q *Queries) DoneTask(ctx context.Context, arg DoneTaskParams) ([]Task, err
 			&i.BlockedReason,
 			&i.ReviewFrom,
 			&i.ProjectID,
+			&i.DueOn,
+			&i.DueNotice,
+			&i.Kind,
+			&i.EpicID,
 		); err != nil {
 			return nil, err
 		}
@@ -679,7 +708,7 @@ const flowTasks = `-- name: FlowTasks :many
 SELECT t.id, t.project_id, t.number, t.title, t.status, t.created_at, t.status_changed_at, t.closed_at,
        (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id))::boolean AS blocked
 FROM tasks t
-WHERE t.workspace_id = $1
+WHERE t.workspace_id = $1 AND t.kind = 'task'
   AND (t.closed_at IS NULL OR t.closed_at >= $2::timestamptz)
   AND ($3::uuid IS NULL OR t.project_id = $3::uuid)
   AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, $4::uuid, $5::boolean)
@@ -726,7 +755,7 @@ type FlowTasksRow struct {
 
 // The tasks the flow metrics read (ADR-0019, K3): open ones and those
 // closed since the period began, the newest first, with the filters and
-// the visibility of BoardTasks.
+// the visibility of BoardTasks. Epics are not on the board (ADR-0023).
 func (q *Queries) FlowTasks(ctx context.Context, arg FlowTasksParams) ([]FlowTasksRow, error) {
 	rows, err := q.db.Query(ctx, flowTasks,
 		arg.WorkspaceID,
@@ -812,7 +841,7 @@ func (q *Queries) GetSettings(ctx context.Context, workspaceID uuid.UUID) (TaskS
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id FROM tasks WHERE workspace_id = $1 AND id = $2
+SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id FROM tasks WHERE workspace_id = $1 AND id = $2
 `
 
 type GetTaskParams struct {
@@ -843,6 +872,10 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (Task, error) 
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }
@@ -876,7 +909,7 @@ func (q *Queries) GetTaskFile(ctx context.Context, arg GetTaskFileParams) (TaskF
 }
 
 const getTaskForUpdate = `-- name: GetTaskForUpdate :one
-SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id FROM tasks WHERE workspace_id = $1 AND id = $2 FOR UPDATE
+SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id FROM tasks WHERE workspace_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetTaskForUpdateParams struct {
@@ -907,6 +940,10 @@ func (q *Queries) GetTaskForUpdate(ctx context.Context, arg GetTaskForUpdatePara
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }
@@ -1044,9 +1081,11 @@ func (q *Queries) InsertRefAlias(ctx context.Context, arg InsertRefAliasParams) 
 }
 
 const insertTask = `-- name: InsertTask :one
-INSERT INTO tasks (id, workspace_id, project_id, number, queue_id, topic_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, status_changed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11, $12, $12, $12)
-RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id
+INSERT INTO tasks (id, workspace_id, project_id, number, queue_id, topic_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, status_changed_at,
+                   due_on, kind, epic_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11, $12, $12, $12,
+        $13, $14, $15)
+RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id
 `
 
 type InsertTaskParams struct {
@@ -1062,6 +1101,9 @@ type InsertTaskParams struct {
 	AssigneeID  *uuid.UUID
 	CreatedBy   *uuid.UUID
 	CreatedAt   time.Time
+	DueOn       pgtype.Date
+	Kind        string
+	EpicID      *uuid.UUID
 }
 
 func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, error) {
@@ -1078,6 +1120,9 @@ func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, e
 		arg.AssigneeID,
 		arg.CreatedBy,
 		arg.CreatedAt,
+		arg.DueOn,
+		arg.Kind,
+		arg.EpicID,
 	)
 	var i Task
 	err := row.Scan(
@@ -1100,6 +1145,10 @@ func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, e
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }
@@ -1414,7 +1463,7 @@ func (q *Queries) ListTaskTags(ctx context.Context, workspaceID uuid.UUID) ([]Ta
 }
 
 const listTasks = `-- name: ListTasks :many
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id FROM tasks t
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id FROM tasks t
 WHERE t.workspace_id = $1
   AND ($2::uuid IS NULL OR t.id < $2::uuid)
   AND ($3::uuid IS NULL OR t.project_id = $3::uuid)
@@ -1429,12 +1478,19 @@ WHERE t.workspace_id = $1
   AND (NOT $13::boolean OR t.topic_id IS NULL)
   AND ($14::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = $14::boolean)
   AND ($15::text IS NULL OR t.status = $15::text)
-  AND ($16::uuid IS NULL OR EXISTS (
+  AND ($16::text IS NULL OR t.kind = $16::text)
+  AND ($17::uuid IS NULL OR t.epic_id = $17::uuid)
+  AND (NOT $18::boolean OR t.epic_id IS NULL)
+  AND ($19::text = ''
+       OR ($19::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < $20::date)
+       OR ($19::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN $20::date AND $21::date)
+       OR ($19::text = 'none' AND t.due_on IS NULL))
+  AND ($22::uuid IS NULL OR EXISTS (
        SELECT 1 FROM task_tag_links l
-       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $16::uuid))
-  AND ($17::text = '' OR t.title ILIKE '%' || $17::text || '%' OR t.number::text = $17::text OR t.id = $18::uuid)
+       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $22::uuid))
+  AND ($23::text = '' OR t.title ILIKE '%' || $23::text || '%' OR t.number::text = $23::text OR t.id = $24::uuid)
 ORDER BY t.id DESC
-LIMIT $19
+LIMIT $25
 `
 
 type ListTasksParams struct {
@@ -1453,6 +1509,12 @@ type ListTasksParams struct {
 	NoTopic     bool
 	Blocked     pgtype.Bool
 	Status      *string
+	Kind        *string
+	EpicID      *uuid.UUID
+	NoEpic      bool
+	Due         string
+	Today       pgtype.Date
+	SoonUntil   pgtype.Date
 	TagID       *uuid.UUID
 	Query       string
 	RefID       *uuid.UUID
@@ -1463,7 +1525,9 @@ type ListTasksParams struct {
 // the task before_id (NULL: from the newest); ids are UUIDv7, so they
 // order by creation, and numbers repeat across projects. open_only and closed_only pick the state; assignee_id and
 // queue_id and topic_id filter when set; unassigned, no_queue and no_topic
-// ask for NULL; tag_id keeps the tasks with that tag.
+// ask for NULL; tag_id keeps the tasks with that tag. epic_id keeps the
+// subtasks of an epic, no_epic the tasks out of epics; due is overdue,
+// soon (today or tomorrow, today the workspace's) or none (ADR-0023).
 func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, error) {
 	rows, err := q.db.Query(ctx, listTasks,
 		arg.WorkspaceID,
@@ -1481,6 +1545,12 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 		arg.NoTopic,
 		arg.Blocked,
 		arg.Status,
+		arg.Kind,
+		arg.EpicID,
+		arg.NoEpic,
+		arg.Due,
+		arg.Today,
+		arg.SoonUntil,
 		arg.TagID,
 		arg.Query,
 		arg.RefID,
@@ -1513,6 +1583,10 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 			&i.BlockedReason,
 			&i.ReviewFrom,
 			&i.ProjectID,
+			&i.DueOn,
+			&i.DueNotice,
+			&i.Kind,
+			&i.EpicID,
 		); err != nil {
 			return nil, err
 		}
@@ -1525,8 +1599,8 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 }
 
 const listTasksFlow = `-- name: ListTasksFlow :many
-SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id FROM tasks t
-WHERE t.workspace_id = $1 AND t.status = $2
+SELECT t.id, t.workspace_id, t.number, t.queue_id, t.title, t.body, t.status, t.priority, t.assignee_id, t.created_by, t.created_at, t.updated_at, t.closed_at, t.version, t.topic_id, t.status_changed_at, t.blocked_reason, t.review_from, t.project_id, t.due_on, t.due_notice, t.kind, t.epic_id FROM tasks t
+WHERE t.workspace_id = $1 AND t.status = $2 AND t.kind = 'task'
   AND ($3::timestamptz IS NULL OR t.closed_at IS NULL OR t.status_changed_at >= $3::timestamptz)
   AND ($4::uuid IS NULL OR CASE WHEN $5::boolean
        THEN (t.status_changed_at, t.id) < ($6::timestamptz, $4::uuid)
@@ -1541,16 +1615,22 @@ WHERE t.workspace_id = $1 AND t.status = $2
   AND ($15::uuid IS NULL OR t.topic_id = $15::uuid)
   AND (NOT $16::boolean OR t.topic_id IS NULL)
   AND ($17::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = $17::boolean)
-  AND ($18::uuid IS NULL OR EXISTS (
+  AND ($18::uuid IS NULL OR t.epic_id = $18::uuid)
+  AND (NOT $19::boolean OR t.epic_id IS NULL)
+  AND ($20::text = ''
+       OR ($20::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < $21::date)
+       OR ($20::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN $21::date AND $22::date)
+       OR ($20::text = 'none' AND t.due_on IS NULL))
+  AND ($23::uuid IS NULL OR EXISTS (
        SELECT 1 FROM task_tag_links l
-       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $18::uuid))
-  AND ($19::text = '' OR t.title ILIKE '%' || $19::text || '%' OR t.number::text = $19::text OR t.id = $20::uuid)
+       WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = $23::uuid))
+  AND ($24::text = '' OR t.title ILIKE '%' || $24::text || '%' OR t.number::text = $24::text OR t.id = $25::uuid)
 ORDER BY
   CASE WHEN NOT $5::boolean THEN CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END END,
   CASE WHEN NOT $5::boolean THEN t.status_changed_at END,
   CASE WHEN NOT $5::boolean THEN t.id END,
   t.status_changed_at DESC, t.id DESC
-LIMIT $21
+LIMIT $26
 `
 
 type ListTasksFlowParams struct {
@@ -1571,6 +1651,11 @@ type ListTasksFlowParams struct {
 	TopicID      *uuid.UUID
 	NoTopic      bool
 	Blocked      pgtype.Bool
+	EpicID       *uuid.UUID
+	NoEpic       bool
+	Due          string
+	Today        pgtype.Date
+	SoonUntil    pgtype.Date
 	TagID        *uuid.UUID
 	Query        string
 	RefID        *uuid.UUID
@@ -1600,6 +1685,11 @@ func (q *Queries) ListTasksFlow(ctx context.Context, arg ListTasksFlowParams) ([
 		arg.TopicID,
 		arg.NoTopic,
 		arg.Blocked,
+		arg.EpicID,
+		arg.NoEpic,
+		arg.Due,
+		arg.Today,
+		arg.SoonUntil,
 		arg.TagID,
 		arg.Query,
 		arg.RefID,
@@ -1632,6 +1722,10 @@ func (q *Queries) ListTasksFlow(ctx context.Context, arg ListTasksFlowParams) ([
 			&i.BlockedReason,
 			&i.ReviewFrom,
 			&i.ProjectID,
+			&i.DueOn,
+			&i.DueNotice,
+			&i.Kind,
+			&i.EpicID,
 		); err != nil {
 			return nil, err
 		}
@@ -1644,7 +1738,7 @@ func (q *Queries) ListTasksFlow(ctx context.Context, arg ListTasksFlowParams) ([
 }
 
 const lockOpenTasksOf = `-- name: LockOpenTasksOf :many
-SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id FROM tasks
+SELECT id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id FROM tasks
 WHERE workspace_id = $1 AND assignee_id = $2 AND closed_at IS NULL
 ORDER BY id
 FOR UPDATE
@@ -1685,6 +1779,10 @@ func (q *Queries) LockOpenTasksOf(ctx context.Context, arg LockOpenTasksOfParams
 			&i.BlockedReason,
 			&i.ReviewFrom,
 			&i.ProjectID,
+			&i.DueOn,
+			&i.DueNotice,
+			&i.Kind,
+			&i.EpicID,
 		); err != nil {
 			return nil, err
 		}
@@ -1783,11 +1881,12 @@ func (q *Queries) LooseTaskFilesToClean(ctx context.Context, arg LooseTaskFilesT
 
 const moveTask = `-- name: MoveTask :one
 UPDATE tasks
-SET project_id = $1, number = $2, queue_id = $3, assignee_id = $4,
+SET project_id = $1, number = $2, queue_id = $3, assignee_id = $4, epic_id = NULL,
+    due_notice = CASE WHEN assignee_id IS NOT DISTINCT FROM $4 THEN due_notice END,
     review_from = CASE WHEN $4::uuid IS NULL THEN NULL ELSE review_from END,
     updated_at = $5, version = version + 1
 WHERE workspace_id = $6 AND id = $7
-RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id
+RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id
 `
 
 type MoveTaskParams struct {
@@ -1801,7 +1900,7 @@ type MoveTaskParams struct {
 }
 
 // Puts the task in another project under a new number, with its queue and
-// assignee there; the rest stays.
+// assignee there, out of its epic (ADR-0023); the rest stays.
 func (q *Queries) MoveTask(ctx context.Context, arg MoveTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, moveTask,
 		arg.ProjectID,
@@ -1833,6 +1932,10 @@ func (q *Queries) MoveTask(ctx context.Context, arg MoveTaskParams) (Task, error
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }
@@ -1946,7 +2049,7 @@ const setTaskAssignee = `-- name: SetTaskAssignee :one
 UPDATE tasks
 SET assignee_id = $1, updated_at = $2, version = version + 1
 WHERE workspace_id = $3 AND id = $4
-RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id
+RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id
 `
 
 type SetTaskAssigneeParams struct {
@@ -1984,6 +2087,10 @@ func (q *Queries) SetTaskAssignee(ctx context.Context, arg SetTaskAssigneeParams
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }
@@ -2184,9 +2291,12 @@ SET queue_id = $1, topic_id = $2, title = $3, body = $4, status = $5, priority =
     assignee_id = $7, closed_at = $8, updated_at = $9,
     blocked_reason = $10, review_from = $11,
     status_changed_at = CASE WHEN status = $5 THEN status_changed_at ELSE $9 END,
+    due_on = $12, kind = $13, epic_id = $14,
+    due_notice = CASE WHEN due_on IS NOT DISTINCT FROM $12 AND assignee_id IS NOT DISTINCT FROM $7
+                       AND closed_at IS NULL THEN due_notice END,
     version = version + 1
-WHERE workspace_id = $12 AND id = $13
-RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id
+WHERE workspace_id = $15 AND id = $16
+RETURNING id, workspace_id, number, queue_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, closed_at, version, topic_id, status_changed_at, blocked_reason, review_from, project_id, due_on, due_notice, kind, epic_id
 `
 
 type UpdateTaskParams struct {
@@ -2201,12 +2311,17 @@ type UpdateTaskParams struct {
 	UpdatedAt     time.Time
 	BlockedReason *string
 	ReviewFrom    *uuid.UUID
+	DueOn         pgtype.Date
+	Kind          string
+	EpicID        *uuid.UUID
 	WorkspaceID   uuid.UUID
 	ID            uuid.UUID
 }
 
 // status_changed_at moves only when the status does: the board counts the
-// time in a column from it.
+// time in a column from it. due_notice is forgotten when the due date or
+// the assignee changes or a closed task opens, so the notices of ADR-0023
+// go again.
 func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, updateTask,
 		arg.QueueID,
@@ -2220,6 +2335,9 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.UpdatedAt,
 		arg.BlockedReason,
 		arg.ReviewFrom,
+		arg.DueOn,
+		arg.Kind,
+		arg.EpicID,
 		arg.WorkspaceID,
 		arg.ID,
 	)
@@ -2244,6 +2362,10 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.BlockedReason,
 		&i.ReviewFrom,
 		&i.ProjectID,
+		&i.DueOn,
+		&i.DueNotice,
+		&i.Kind,
+		&i.EpicID,
 	)
 	return i, err
 }

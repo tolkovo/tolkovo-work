@@ -457,7 +457,8 @@ type TaskMessageArgs struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 	TaskID      uuid.UUID `json:"task_id"`
 	UserID      uuid.UUID `json:"user_id"`
-	// About is tasks.NoticeAssigned, tasks.NoticeQueued or tasks.NoticeUnblocked.
+	// About is tasks.NoticeAssigned, tasks.NoticeQueued, tasks.NoticeUnblocked,
+	// tasks.NoticeDueSoon or tasks.NoticeOverdue.
 	About string `json:"about"`
 }
 
@@ -579,12 +580,20 @@ func taskMessage(locale, kind string, t tasks.Task, panel string) string {
 		head = "New task in the queue: " + ref
 	case locale == "en" && kind == tasks.NoticeUnblocked:
 		head = "Unblocked: " + ref + " waits for nothing now"
+	case locale == "en" && kind == tasks.NoticeDueSoon:
+		head = "Due " + dueDay(t) + ": " + ref
+	case locale == "en" && kind == tasks.NoticeOverdue:
+		head = "Overdue since " + dueDay(t) + ": " + ref
 	case locale == "en":
 		head = "Task " + ref + " is assigned to you"
 	case kind == tasks.NoticeQueued:
 		head = "Новая задача в очереди: " + ref
 	case kind == tasks.NoticeUnblocked:
 		head = "Блокировка снята: " + ref + " больше ничего не ждёт"
+	case kind == tasks.NoticeDueSoon:
+		head = "Срок " + dueDay(t) + ": " + ref
+	case kind == tasks.NoticeOverdue:
+		head = "Просрочена с " + dueDay(t) + ": " + ref
 	default:
 		head = "Вам назначена задача " + ref
 	}
@@ -593,6 +602,14 @@ func taskMessage(locale, kind string, t tasks.Task, panel string) string {
 		text += "\n" + panel + "/tasks/" + t.ID.String()
 	}
 	return text
+}
+
+// dueDay is a task's due date as a message shows it, 15.12.2026.
+func dueDay(t tasks.Task) string {
+	if t.DueOn == nil {
+		return ""
+	}
+	return t.DueOn.Format("02.01.2006")
 }
 
 // openBot reads and opens the workspace's bot token.
