@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tolkovo/tolkovo/apps/server/internal/conversations"
 	"github.com/tolkovo/tolkovo/apps/server/internal/platform/authz"
@@ -60,6 +61,18 @@ type Task struct {
 	// WaitingOn are the open tasks that block this one (ADR-0022, P3):
 	// filled by lists, the board and Get.
 	WaitingOn []Blocker
+	// DueOn is the day the task is due, at midnight UTC (ADR-0023);
+	// DueInDays counts the days from the workspace's today to it, negative
+	// when overdue, nil for a closed task or one without a date. It is
+	// filled with the epic and the progress (fillViewed).
+	DueOn     *time.Time
+	DueInDays *int
+	// Kind is KindTask or KindEpic. EpicID is the epic of a task, Epic how
+	// the viewer sees it; Progress counts the tasks of an epic.
+	Kind     string
+	EpicID   *uuid.UUID
+	Epic     *EpicRef
+	Progress *Progress
 }
 
 // NewTask is a task to create.
@@ -82,6 +95,12 @@ type NewTask struct {
 	FileIDs []uuid.UUID
 	// TagIDs are tags of the workspace to put on the task.
 	TagIDs []uuid.UUID
+	// DueOn is the day it is due, nil for none (ParseDue).
+	DueOn *time.Time
+	// Kind is KindTask ("" too) or KindEpic; EpicID puts a task in an epic
+	// of its project.
+	Kind   string
+	EpicID *uuid.UUID
 }
 
 // Create records a task by the viewer, in a project they see. A task from
@@ -104,6 +123,15 @@ func (s *Service) Create(ctx context.Context, workspaceID uuid.UUID, v Viewer, i
 	}
 	if err := validTagIDs(in.TagIDs); err != nil {
 		return Task{}, err
+	}
+	if in.Kind == "" {
+		in.Kind = KindTask
+	}
+	if err := validKind(in.Kind); err != nil {
+		return Task{}, err
+	}
+	if in.Kind == KindEpic && in.EpicID != nil {
+		return Task{}, fmt.Errorf("%w: an epic is not put in an epic", ErrInvalid)
 	}
 	if in.ConversationID != nil && s.opts.Conversations == nil {
 		return Task{}, errors.New("tasks: no conversations to link")
@@ -177,6 +205,14 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if err := checkAssignee(ctx, q, workspaceID, project.ID, in.AssigneeID); err != nil {
 		return Task{}, err
 	}
+	if in.Kind == "" {
+		in.Kind = KindTask
+	}
+	if in.EpicID != nil {
+		if err := checkEpic(ctx, q, workspaceID, v, project.ID, *in.EpicID); err != nil {
+			return Task{}, err
+		}
+	}
 	n, err := q.NextProjectNumber(ctx, store.NextProjectNumberParams{WorkspaceID: workspaceID, ID: project.ID})
 	if err != nil {
 		return Task{}, err
@@ -184,6 +220,7 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	row, err := q.InsertTask(ctx, store.InsertTaskParams{
 		ID: id, WorkspaceID: workspaceID, ProjectID: project.ID, Number: n, QueueID: in.QueueID, TopicID: in.TopicID, Title: in.Title, Body: in.Body,
 		Priority: in.Priority, AssigneeID: in.AssigneeID, CreatedBy: actor, CreatedAt: s.now(),
+		DueOn: dateOf(in.DueOn), Kind: in.Kind, EpicID: in.EpicID,
 	})
 	if err != nil {
 		return Task{}, err
@@ -215,7 +252,18 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if err := s.notifyNew(ctx, tx, q, row, actorID); err != nil {
 		return Task{}, err
 	}
-	return out, changed(ctx, tx, row, actor, row.AssigneeID != nil)
+	if err := epicChanged(ctx, tx, q, workspaceID, row.EpicID, actor); err != nil {
+		return Task{}, err
+	}
+	viewer := Viewer{All: true}
+	if v != nil {
+		viewer = *v
+	}
+	items := []Task{out}
+	if err := s.fillViewed(ctx, q, workspaceID, viewer, items); err != nil {
+		return Task{}, err
+	}
+	return items[0], changed(ctx, tx, row, actor, row.AssigneeID != nil)
 }
 
 // topicDefaults fills what a new task takes from topics: the topic of the
@@ -259,7 +307,7 @@ func (s *Service) Get(ctx context.Context, workspaceID uuid.UUID, v Viewer, task
 			return err
 		}
 		items := []Task{out}
-		err = fillWaiting(ctx, q, workspaceID, v, items)
+		err = s.fillViewed(ctx, q, workspaceID, v, items)
 		out = items[0]
 		return err
 	})
@@ -310,6 +358,13 @@ type Filter struct {
 	TagID *uuid.UUID
 	// Blocked, when set, keeps the blocked tasks or the others.
 	Blocked *bool
+	// Kind keeps the tasks or the epics; "" both.
+	Kind string
+	// EpicID keeps the tasks of an epic, NoEpic those out of epics.
+	EpicID *uuid.UUID
+	NoEpic bool
+	// Due is "overdue", "soon" (due today or tomorrow), "none" or "".
+	Due string
 	// Query matches the title, the number exactly, or the ref KEY-N, an old
 	// one of a moved task or a renamed project included.
 	Query string
@@ -348,6 +403,11 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 	if utf8.RuneCountInString(f.Query) > 100 || !validText(f.Query) {
 		return Page{}, fmt.Errorf("%w: query must be at most 100 characters", ErrInvalid)
 	}
+	if f.Kind != "" {
+		if err := validKind(f.Kind); err != nil {
+			return Page{}, err
+		}
+	}
 	limit := 50
 	if f.Limit > 0 {
 		limit = min(f.Limit, pageLimit)
@@ -355,9 +415,12 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 	if f.Flow {
 		return s.listFlow(ctx, workspaceID, f, limit)
 	}
-	var status *string
+	var status, kind *string
 	if f.Status != "" {
 		status = &f.Status
+	}
+	if f.Kind != "" {
+		kind = &f.Kind
 	}
 	out := Page{Items: []Task{}}
 	err := s.db.InTenantTx(ctx, workspaceID, func(tx pgx.Tx) error {
@@ -366,10 +429,15 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 		if err != nil {
 			return err
 		}
+		today, soonUntil, err := s.dueFilter(ctx, q, workspaceID, f.Due)
+		if err != nil {
+			return err
+		}
 		rows, err := q.ListTasks(ctx, store.ListTasksParams{
 			WorkspaceID: workspaceID, BeforeID: f.Before, ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All, OpenOnly: f.State == "open", ClosedOnly: f.State == "closed",
 			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic, Status: status,
 			TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), RefID: refID, Lim: int32(limit + 1), //nolint:gosec // G115: bounded by pageLimit
+			Kind: kind, EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due, Today: today, SoonUntil: soonUntil,
 		})
 		if err != nil {
 			return err
@@ -382,7 +450,7 @@ func (s *Service) List(ctx context.Context, workspaceID uuid.UUID, f Filter) (Pa
 			}
 			out.Items = append(out.Items, taskFrom(r))
 		}
-		return fillLists(ctx, q, workspaceID, f.Viewer, out.Items)
+		return s.fillLists(ctx, q, workspaceID, f.Viewer, out.Items)
 	})
 	if err != nil {
 		return Page{}, dbError(err, "list tasks")
@@ -436,13 +504,80 @@ type Update struct {
 	// BlockedReason blocks the task with this reason; "" unblocks it and nil
 	// keeps the mark, for clients that do not know it. Closing unblocks.
 	BlockedReason *string
+	// DueOn sets the due date, YYYY-MM-DD; "" takes it off and nil keeps it.
+	DueOn *string
+	// Kind turns the task into KindTask or KindEpic; "" keeps it.
+	Kind string
+	// EpicID puts the task in an epic of its project; "" takes it out of
+	// its epic and nil keeps it.
+	EpicID *string
 }
 
-// Update changes a task by actorID. Version must be the one the caller
+// updateFields are the new due date, kind and epic of an update, read
+// against the stored task.
+type updateFields struct {
+	due  pgtype.Date
+	kind string
+	epic *uuid.UUID
+}
+
+func parseUpdateFields(cur store.Task, in Update) (updateFields, error) {
+	f := updateFields{due: cur.DueOn, kind: cur.Kind, epic: cur.EpicID}
+	if in.DueOn != nil {
+		d, err := ParseDue(*in.DueOn)
+		if err != nil {
+			return f, err
+		}
+		f.due = dateOf(d)
+	}
+	if in.Kind != "" {
+		if err := validKind(in.Kind); err != nil {
+			return f, err
+		}
+		f.kind = in.Kind
+	}
+	if in.EpicID != nil {
+		f.epic = nil
+		if *in.EpicID != "" {
+			id, err := uuid.Parse(*in.EpicID)
+			if err != nil {
+				return f, fmt.Errorf("%w: unknown epic", ErrInvalid)
+			}
+			f.epic = &id
+		}
+	}
+	if f.kind == KindEpic && f.epic != nil {
+		return f, fmt.Errorf("%w: an epic is not put in an epic", ErrInvalid)
+	}
+	return f, nil
+}
+
+// checkUpdateFields checks a new kind and epic of the task in tx.
+func checkUpdateFields(ctx context.Context, q *store.Queries, cur store.Task, v Viewer, f updateFields) error {
+	if cur.Kind == KindEpic && f.kind == KindTask {
+		n, err := q.CountSubtasks(ctx, store.CountSubtasksParams{WorkspaceID: cur.WorkspaceID, EpicID: &cur.ID})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrEpicHasTasks
+		}
+	}
+	if f.epic != nil && !sameID(f.epic, cur.EpicID) {
+		if *f.epic == cur.ID {
+			return fmt.Errorf("%w: a task is not its own epic", ErrInvalid)
+		}
+		return checkEpic(ctx, q, cur.WorkspaceID, &v, cur.ProjectID, *f.epic)
+	}
+	return nil
+}
+
+// Update changes a task by the viewer. Version must be the one the caller
 // read, or ErrConflict. A task put in progress without an assignee goes to
 // the actor. Closing or reopening a task records it in its conversations:
 // done brings them back from waiting for the fix.
-func (s *Service) Update(ctx context.Context, workspaceID, actorID, taskID uuid.UUID, in Update) (Task, error) {
+func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, taskID uuid.UUID, in Update) (Task, error) {
+	actorID := v.UserID
 	title, err := validTitle(in.Title)
 	if err != nil {
 		return Task{}, err
@@ -475,6 +610,13 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, taskID uuid.
 		}
 		if cur.Version != in.Version {
 			return ErrConflict
+		}
+		fields, err := parseUpdateFields(cur, in)
+		if err != nil {
+			return err
+		}
+		if err := checkUpdateFields(ctx, q, cur, v, fields); err != nil {
+			return err
 		}
 		if !sameID(in.QueueID, cur.QueueID) {
 			if err := checkQueue(ctx, q, workspaceID, cur.ProjectID, in.QueueID); err != nil {
@@ -511,6 +653,7 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, taskID uuid.
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: in.QueueID, TopicID: in.TopicID, Title: title, Body: body, Status: in.Status, Priority: in.Priority,
 			AssigneeID: assignee, ClosedAt: closedAt, UpdatedAt: now, BlockedReason: blocked, ReviewFrom: reviewFrom,
+			DueOn: fields.due, Kind: fields.kind, EpicID: fields.epic,
 			WorkspaceID: workspaceID, ID: taskID,
 		})
 		if err != nil {
@@ -543,7 +686,12 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, taskID uuid.
 		if out.Files, _, err = taskFiles(ctx, q, workspaceID, taskID); err != nil {
 			return err
 		}
-		out.TagIDs, err = taskTagIDs(ctx, q, workspaceID, taskID)
+		if out.TagIDs, err = taskTagIDs(ctx, q, workspaceID, taskID); err != nil {
+			return err
+		}
+		items := []Task{out}
+		err = s.fillViewed(ctx, q, workspaceID, v, items)
+		out = items[0]
 		return err
 	})
 	if err != nil {
@@ -627,6 +775,9 @@ func (s *Service) recordChanges(ctx context.Context, tx pgx.Tx, q *store.Queries
 		if _, err := s.addActivity(ctx, q, row, actor, "topic", nil, map[string]any{"from": cur.TopicID, "to": row.TopicID}); err != nil {
 			return err
 		}
+	}
+	if err := s.recordEpicChanges(ctx, tx, q, cur, row, actor); err != nil {
+		return err
 	}
 	if !sameText(cur.BlockedReason, row.BlockedReason) {
 		kind := "unblocked"
@@ -727,6 +878,13 @@ func (s *Service) Delete(ctx context.Context, workspaceID, actorID, taskID uuid.
 		if err != nil {
 			return err
 		}
+		// The tasks of a deleted epic stay, out of any epic (ADR-0023).
+		var subtasks []store.Task
+		if row.Kind == KindEpic {
+			if subtasks, err = q.Subtasks(ctx, store.SubtasksParams{WorkspaceID: workspaceID, EpicID: &taskID}); err != nil {
+				return err
+			}
+		}
 		if err := q.DeleteTask(ctx, store.DeleteTaskParams{WorkspaceID: workspaceID, ID: taskID}); err != nil {
 			return err
 		}
@@ -734,6 +892,14 @@ func (s *Service) Delete(ctx context.Context, workspaceID, actorID, taskID uuid.
 			if err := changed(ctx, tx, f.Task, &actorID, false); err != nil {
 				return err
 			}
+		}
+		for _, t := range subtasks {
+			if err := changed(ctx, tx, t, &actorID, false); err != nil {
+				return err
+			}
+		}
+		if err := epicChanged(ctx, tx, q, workspaceID, row.EpicID, &actorID); err != nil {
+			return err
 		}
 		return changed(ctx, tx, row, &actorID, false)
 	})
@@ -963,6 +1129,7 @@ func taskFrom(r store.Task) Task {
 		ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, QueueID: r.QueueID, TopicID: r.TopicID, Title: r.Title, Body: r.Body, Status: r.Status, Priority: r.Priority,
 		AssigneeID: r.AssigneeID, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ClosedAt: r.ClosedAt,
 		StatusChangedAt: r.StatusChangedAt, BlockedReason: r.BlockedReason, Version: r.Version,
+		DueOn: timeOf(r.DueOn), Kind: r.Kind, EpicID: r.EpicID,
 	}
 }
 

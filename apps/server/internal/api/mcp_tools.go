@@ -66,6 +66,12 @@ func object(required []string, props map[string]any) map[string]any {
 	return o
 }
 
+var (
+	dueProp  = map[string]any{"type": "string", "description": "The day the task is due, YYYY-MM-DD."}
+	kindProp = map[string]any{"type": "string", "enum": []string{tasks.KindTask, tasks.KindEpic}, "description": "task (the default) or epic."}
+	epicProp = map[string]any{"type": "string", "description": "The epic to put the task in, as ref (CRM-12); an epic of the same project."}
+)
+
 var mcpTools = []mcpTool{
 	{
 		Name: "list_tasks", Title: "List tasks",
@@ -78,6 +84,9 @@ var mcpTools = []mcpTool{
 			"queue":    queueProp,
 			"tag":      map[string]any{"type": "string", "maxLength": tasks.MaxTagName, "description": "Only tasks with this tag: its name from list_tags."},
 			"blocked":  map[string]any{"type": "boolean", "description": "true: only the blocked tasks; false: only the others."},
+			"kind":     map[string]any{"type": "string", "enum": []string{tasks.KindTask, tasks.KindEpic}, "description": "Only tasks or only epics; both by default."},
+			"epic":     map[string]any{"type": "string", "description": `Only the subtasks of this epic, as ref (CRM-12); "none" for the tasks out of epics.`},
+			"due":      map[string]any{"type": "string", "enum": []string{"overdue", "soon", "none"}, "description": "overdue: open and past the due date; soon: due today or tomorrow; none: no due date."},
 			"query":    map[string]any{"type": "string", "maxLength": 100, "description": "Part of the title, or a task number in its project."},
 			"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
 			"cursor":   map[string]any{"type": "string", "description": "next_cursor of the previous page."},
@@ -135,8 +144,12 @@ var mcpTools = []mcpTool{
 	{
 		Name: "create_task", Title: "Create a task",
 		Description: "Creates a task in a project (the default one when none is given). " +
-			"The assignee must work in the project; the assignee, or the queue's members when there is none, are notified.",
+			"The assignee must work in the project; the assignee, or the queue's members when there is none, are notified. " +
+			"kind epic makes an epic: a group of tasks of the project, which shows how many of them are closed.",
 		InputSchema: object([]string{"title"}, map[string]any{
+			"due_on":   dueProp,
+			"kind":     kindProp,
+			"epic":     epicProp,
 			"project":  projectProp,
 			"title":    map[string]any{"type": "string", "minLength": 1, "maxLength": tasks.MaxTitle},
 			"body":     map[string]any{"type": "string", "maxLength": tasks.MaxBody, "description": "The description, Markdown."},
@@ -154,8 +167,11 @@ var mcpTools = []mcpTool{
 			"review: on the dev server for checking; verified: checked, waits for production; " +
 			"done (in production) or canceled closes it, and its waiting conversations go back to their operators. " +
 			"blocked_reason marks an open task as blocked by something outside the work (an answer, an access, another task); " +
-			`"" takes the mark off.`,
+			`"" takes the mark off. An epic becomes a task only when no task is in it.`,
 		InputSchema: object([]string{"number"}, map[string]any{
+			"due_on":         withDescription(dueProp, `The day the task is due, YYYY-MM-DD; "" takes it off.`),
+			"kind":           kindProp,
+			"epic":           withDescription(epicProp, `The epic to put the task in, as ref (CRM-12); "" takes it out.`),
 			"number":         numberProp,
 			"title":          map[string]any{"type": "string", "minLength": 1, "maxLength": tasks.MaxTitle},
 			"body":           map[string]any{"type": "string", "maxLength": tasks.MaxBody},
@@ -337,10 +353,22 @@ type mcpTask struct {
 	BlockedReason *string `json:"blocked_reason,omitempty"`
 	// WaitingOn are the open tasks that block it ("hidden" for one the caller does not see).
 	WaitingOn []string `json:"waiting_on,omitempty"`
+	Kind      string   `json:"kind"`
+	DueOn     string   `json:"due_on,omitempty"`
+	DueInDays *int     `json:"due_in_days,omitempty"` // negative: overdue
+	// Epic is the epic of a subtask ("hidden" for one the caller does not see).
+	Epic string `json:"epic,omitempty"`
+	// Progress counts the subtasks of an epic.
+	Progress *mcpProgress `json:"progress,omitempty"`
 	// LinkedConversations counts the customer conversations waiting for it.
 	LinkedConversations int           `json:"linked_conversations"`
 	Files               []mcpFile     `json:"files,omitempty"`
 	Activity            []mcpActivity `json:"activity,omitempty"`
+}
+
+type mcpProgress struct {
+	Total  int64 `json:"total"`
+	Closed int64 `json:"closed"`
 }
 
 type mcpFile struct {
@@ -448,7 +476,16 @@ func (n names) task(t tasks.Task, full bool) mcpTask {
 		Number: t.Number, ID: t.ID, Title: t.Title, Status: t.Status, Priority: t.Priority,
 		Assignee: n.person(t.AssigneeID), CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt,
 		LinkedConversations: max(len(t.ConversationIDs), t.ConversationCount), Tags: make([]string, 0, len(t.TagIDs)),
-		BlockedReason: t.BlockedReason,
+		BlockedReason: t.BlockedReason, Kind: t.Kind, DueInDays: t.DueInDays,
+	}
+	if t.DueOn != nil {
+		out.DueOn = t.DueOn.Format(time.DateOnly)
+	}
+	if t.Epic != nil {
+		out.Epic = cmp.Or(t.Epic.Ref, "hidden")
+	}
+	if t.Progress != nil {
+		out.Progress = &mcpProgress{Total: t.Progress.Total, Closed: t.Progress.Closed}
 	}
 	for _, b := range t.WaitingOn {
 		out.WaitingOn = append(out.WaitingOn, cmp.Or(b.Ref, "hidden"))
@@ -478,6 +515,9 @@ func toolListTasks(s *server, r *http.Request, p authz.Principal, raw json.RawMe
 		Queue    string `json:"queue"`
 		Tag      string `json:"tag"`
 		Blocked  *bool  `json:"blocked"`
+		Kind     string `json:"kind"`
+		Epic     string `json:"epic"`
+		Due      string `json:"due"`
 		Query    string `json:"query"`
 		Limit    int    `json:"limit"`
 		Cursor   string `json:"cursor"`
@@ -486,7 +526,12 @@ func toolListTasks(s *server, r *http.Request, p authz.Principal, raw json.RawMe
 	if err = decodeArgs(raw, &in); err != nil {
 		return nil, err
 	}
-	f := tasks.Filter{Viewer: tasks.ViewerOf(p), Status: in.Status, Query: in.Query, Blocked: in.Blocked, Limit: 20}
+	f := tasks.Filter{Viewer: tasks.ViewerOf(p), Status: in.Status, Query: in.Query, Blocked: in.Blocked, Kind: in.Kind, Due: in.Due, Limit: 20}
+	if in.Epic == "none" {
+		f.NoEpic = true
+	} else if f.EpicID, err = s.epicRef(r, p, in.Epic); err != nil {
+		return nil, err
+	}
 	if f.ProjectID, err = s.projectRef(r, p, in.Project); err != nil {
 		return nil, err
 	}
@@ -709,6 +754,9 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		Assignee string   `json:"assignee"`
 		Queue    string   `json:"queue"`
 		Tags     []string `json:"tags"`
+		DueOn    string   `json:"due_on"`
+		Kind     string   `json:"kind"`
+		Epic     string   `json:"epic"`
 	}
 	if err := decodeArgs(raw, &in); err != nil {
 		return nil, err
@@ -732,8 +780,17 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 	if err != nil {
 		return nil, err
 	}
+	due, err := tasks.ParseDue(in.DueOn)
+	if err != nil {
+		return nil, argErr("due_on must be a day, YYYY-MM-DD")
+	}
+	epic, err := s.epicRef(r, p, in.Epic)
+	if err != nil {
+		return nil, err
+	}
 	t, err := s.tasks.Create(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), tasks.NewTask{
 		ProjectID: project, Title: in.Title, Body: in.Body, Priority: in.Priority, AssigneeID: assignee, QueueID: queue, TagIDs: tagIDs,
+		DueOn: due, Kind: in.Kind, EpicID: epic,
 	})
 	if err != nil {
 		return nil, err
@@ -756,6 +813,9 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		Queue    *string   `json:"queue"`
 		Tags     *[]string `json:"tags"`
 		Blocked  *string   `json:"blocked_reason"`
+		DueOn    *string   `json:"due_on"`
+		Kind     string    `json:"kind"`
+		Epic     *string   `json:"epic"`
 	}
 	if err := decodeArgs(raw, &in); err != nil {
 		return nil, err
@@ -783,6 +843,18 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 			return nil, err
 		}
 	}
+	var epic *string
+	if in.Epic != nil {
+		id, err := s.epicRef(r, p, *in.Epic)
+		if err != nil {
+			return nil, err
+		}
+		v := ""
+		if id != nil {
+			v = id.String()
+		}
+		epic = &v
+	}
 	// The change applies to the task as it is now: one more try when someone
 	// changed it between the read and the write.
 	var t tasks.Task
@@ -794,6 +866,7 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		up := tasks.Update{
 			Version: cur.Version, Title: cur.Title, Body: cur.Body, Status: cur.Status, Priority: cur.Priority,
 			QueueID: cur.QueueID, TopicID: cur.TopicID, AssigneeID: cur.AssigneeID, TagIDs: tagIDs, BlockedReason: in.Blocked,
+			DueOn: in.DueOn, Kind: in.Kind, EpicID: epic,
 		}
 		if in.Title != nil {
 			up.Title = *in.Title
@@ -813,7 +886,7 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		if in.Queue != nil {
 			up.QueueID = queue
 		}
-		t, err = s.tasks.Update(r.Context(), p.WorkspaceID, p.UserID, cur.ID, up)
+		t, err = s.tasks.Update(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), cur.ID, up)
 		if errors.Is(err, tasks.ErrConflict) && attempt == 0 {
 			continue
 		}
@@ -978,6 +1051,22 @@ func (s *server) taskByNumber(r *http.Request, p authz.Principal, ref taskArg) (
 		return tasks.Task{}, err
 	}
 	return s.tasks.Get(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), id)
+}
+
+// epicRef finds the epic the caller names by ref; "" is none. Whether it is
+// an epic of the task's project the service checks.
+func (s *server) epicRef(r *http.Request, p authz.Principal, ref string) (*uuid.UUID, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	if _, _, ok := tasks.ParseRef(ref); !ok {
+		return nil, argErr("epic must be a task ref, e.g. CRM-12")
+	}
+	id, err := s.tasks.IDByRef(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), ref)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 // Limits of files through MCP: what a model can take in, what fits a request.

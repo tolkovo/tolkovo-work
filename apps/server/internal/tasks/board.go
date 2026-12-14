@@ -71,6 +71,11 @@ type BoardFilter struct {
 	Canceled bool
 	// Blocked, when set, keeps the blocked tasks or the others.
 	Blocked *bool
+	// EpicID keeps the tasks of an epic, NoEpic those out of epics; Due is
+	// that of Filter.
+	EpicID *uuid.UUID
+	NoEpic bool
+	Due    string
 }
 
 // Column is one status of the board: its first tasks in the order of the
@@ -125,11 +130,16 @@ func (s *Service) Board(ctx context.Context, workspaceID uuid.UUID, f BoardFilte
 		if err != nil {
 			return err
 		}
+		today, soonUntil, err := s.dueFilter(ctx, q, workspaceID, f.Due)
+		if err != nil {
+			return err
+		}
 		rows, err := q.BoardTasks(ctx, store.BoardTasksParams{
 			WorkspaceID: workspaceID, PerColumn: BoardColumnLimit, ClosedSince: s.now().AddDate(0, 0, -f.ClosedDays), Canceled: f.Canceled,
 			ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
 			AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
 			TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), RefID: refID,
+			EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due, Today: today, SoonUntil: soonUntil,
 		})
 		if err != nil {
 			return err
@@ -138,7 +148,7 @@ func (s *Service) Board(ctx context.Context, workspaceID uuid.UUID, f BoardFilte
 		for _, r := range rows {
 			all = append(all, taskFrom(r.Task))
 		}
-		if err := fillLists(ctx, q, workspaceID, f.Viewer, all); err != nil {
+		if err := s.fillLists(ctx, q, workspaceID, f.Viewer, all); err != nil {
 			return err
 		}
 		for i, r := range rows {
@@ -178,6 +188,7 @@ func (s *Service) listFlow(ctx context.Context, workspaceID uuid.UUID, f Filter,
 		ProjectID: f.ProjectID, Viewer: f.Viewer.UserID, SeeAll: f.Viewer.All,
 		AssigneeID: f.AssigneeID, Unassigned: f.Unassigned, QueueID: f.QueueID, NoQueue: f.NoQueue, TopicID: f.TopicID, NoTopic: f.NoTopic,
 		TagID: f.TagID, Blocked: boolOf(f.Blocked), Query: likeEscape(strings.TrimSpace(f.Query)), Lim: int32(limit + 1), //nolint:gosec // G115: bounded by pageLimit
+		EpicID: f.EpicID, NoEpic: f.NoEpic, Due: f.Due,
 	}
 	if f.After != nil {
 		p.AfterRank, p.AfterChanged, p.AfterID = f.After.Rank, f.After.Changed, &f.After.ID
@@ -190,6 +201,9 @@ func (s *Service) listFlow(ctx context.Context, workspaceID uuid.UUID, f Filter,
 			return err
 		}
 		p.RefID = refID
+		if p.Today, p.SoonUntil, err = s.dueFilter(ctx, q, workspaceID, f.Due); err != nil {
+			return err
+		}
 		rows, err := q.ListTasksFlow(ctx, p)
 		if err != nil {
 			return err
@@ -204,7 +218,7 @@ func (s *Service) listFlow(ctx context.Context, workspaceID uuid.UUID, f Filter,
 			k := flowKey(out.Items[limit-1])
 			out.NextKey = &k
 		}
-		return fillLists(ctx, q, workspaceID, f.Viewer, out.Items)
+		return s.fillLists(ctx, q, workspaceID, f.Viewer, out.Items)
 	})
 	if err != nil {
 		return Page{}, dbError(err, "list tasks")
@@ -213,15 +227,16 @@ func (s *Service) listFlow(ctx context.Context, workspaceID uuid.UUID, f Filter,
 }
 
 // fillLists fills what lists show of a page of tasks: refs, tags, what
-// each waits for and the number of linked conversations, one query each.
-func fillLists(ctx context.Context, q *store.Queries, workspaceID uuid.UUID, v Viewer, items []Task) error {
+// each waits for, epics and due days (fillViewed) and the number of linked
+// conversations, one query each.
+func (s *Service) fillLists(ctx context.Context, q *store.Queries, workspaceID uuid.UUID, v Viewer, items []Task) error {
 	if err := fillTags(ctx, q, workspaceID, items); err != nil || len(items) == 0 {
 		return err
 	}
 	if err := fillRefs(ctx, q, workspaceID, items); err != nil {
 		return err
 	}
-	if err := fillWaiting(ctx, q, workspaceID, v, items); err != nil {
+	if err := s.fillViewed(ctx, q, workspaceID, v, items); err != nil {
 		return err
 	}
 	ids := make([]uuid.UUID, len(items))

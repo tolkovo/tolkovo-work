@@ -26,8 +26,9 @@ type Move struct {
 
 // Move puts the task in another project under its next number. The old ref
 // stays an alias, so CRM-46 still opens what is APP-19 now; conversations,
-// links, comments, files, tags, status, priority and the block stay with
-// the task. The viewer must work in the target project or see every
+// links, comments, files, tags, status, priority, the due date and the
+// block stay with the task; it leaves its epic, and an epic with tasks does
+// not move (ErrEpicHasTasks). The viewer must work in the target project or see every
 // project.
 func (s *Service) Move(ctx context.Context, workspaceID uuid.UUID, v Viewer, taskID uuid.UUID, in Move) (Task, error) {
 	var out Task
@@ -42,6 +43,16 @@ func (s *Service) Move(ctx context.Context, workspaceID uuid.UUID, v Viewer, tas
 		}
 		if cur.ProjectID == in.ProjectID {
 			return fmt.Errorf("%w: the task is in this project already", ErrInvalid)
+		}
+		// An epic goes alone; its tasks stay in their project (ADR-0023).
+		if cur.Kind == KindEpic {
+			n, err := q.CountSubtasks(ctx, store.CountSubtasksParams{WorkspaceID: workspaceID, EpicID: &taskID})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrEpicHasTasks
+			}
 		}
 		from, err := q.GetProject(ctx, store.GetProjectParams{WorkspaceID: workspaceID, ID: cur.ProjectID})
 		if err != nil {
@@ -91,7 +102,7 @@ func (s *Service) Move(ctx context.Context, workspaceID uuid.UUID, v Viewer, tas
 			return err
 		}
 		items := []Task{out}
-		err = fillWaiting(ctx, q, workspaceID, v, items)
+		err = s.fillViewed(ctx, q, workspaceID, v, items)
 		out = items[0]
 		return err
 	})

@@ -31,6 +31,10 @@ type Task struct {
 	BlockedReason   *string
 	ReviewFrom      *uuid.UUID
 	ProjectID       uuid.UUID
+	DueOn           pgtype.Date
+	DueNotice       *string
+	Kind            string
+	EpicID          *uuid.UUID
 }
 
 type TaskActivity struct {

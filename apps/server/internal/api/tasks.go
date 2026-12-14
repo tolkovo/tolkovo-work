@@ -38,6 +38,9 @@ var taskProblems = []struct {
 		Status: http.StatusConflict, Code: "project_not_empty", Title: "Conflict", Detail: "the project has tasks, archive it instead",
 	}},
 	{tasks.ErrLinkExists, Problem{Status: http.StatusConflict, Code: "link_exists", Title: "Conflict", Detail: "the tasks are linked already"}},
+	{tasks.ErrEpicHasTasks, Problem{
+		Status: http.StatusConflict, Code: "epic_has_tasks", Title: "Conflict", Detail: "the epic has tasks: take them out of it first",
+	}},
 	{tasks.ErrLinkLoop, Problem{
 		Status: http.StatusConflict, Code: "link_loop", Title: "Conflict", Detail: "the tasks would wait for each other",
 	}},
@@ -151,11 +154,17 @@ func (s *server) ListTasks(w http.ResponseWriter, r *http.Request, params oapi.L
 		s.writeError(w, r, err)
 		return
 	}
+	byEpic, epicID, err := epicFilter(deref(params.Epic))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
 	f := tasks.Filter{
 		Viewer: tasks.ViewerOf(p), ProjectID: params.Project,
 		Query: deref(params.Q), Limit: deref(params.Limit), AssigneeID: sc.assigneeID, Unassigned: sc.unassigned,
 		QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID, NoTopic: sc.noTopic, TagID: params.Tag,
 		Flow: deref(params.Sort) == oapi.Flow, ClosedDays: deref(params.ClosedDays), Blocked: params.Blocked,
+		Kind: string(deref(params.Kind)), EpicID: epicID, NoEpic: byEpic && epicID == nil, Due: string(deref(params.Due)),
 	}
 	if params.State != nil {
 		f.State = string(*params.State)
@@ -210,11 +219,16 @@ func (s *server) GetTaskBoard(w http.ResponseWriter, r *http.Request, params oap
 		s.writeError(w, r, err)
 		return
 	}
+	byEpic, epicID, err := epicFilter(deref(params.Epic))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
 	cols, err := s.tasks.Board(r.Context(), p.WorkspaceID, tasks.BoardFilter{
 		Viewer: tasks.ViewerOf(p), ProjectID: params.Project,
 		AssigneeID: sc.assigneeID, Unassigned: sc.unassigned, QueueID: sc.queueID, NoQueue: sc.noQueue, TopicID: sc.topicID,
 		NoTopic: sc.noTopic, TagID: params.Tag, Query: deref(params.Q), ClosedDays: deref(params.ClosedDays), Canceled: deref(params.Canceled),
-		Blocked: params.Blocked,
+		Blocked: params.Blocked, EpicID: epicID, NoEpic: byEpic && epicID == nil, Due: string(deref(params.Due)),
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -371,6 +385,22 @@ func parseTaskScope(me uuid.UUID, assignee, queue, topic string) (taskScope, err
 	return sc, nil
 }
 
+// epicFilter reads the epic filter: "" none, "none" the tasks out of
+// epics, or an epic id.
+func epicFilter(v string) (by bool, id *uuid.UUID, err error) {
+	switch v {
+	case "":
+		return false, nil, nil
+	case "none":
+		return true, nil, nil
+	}
+	e, err := uuid.Parse(v)
+	if err != nil {
+		return false, nil, fmt.Errorf("%w: epic must be none or an epic id", errBadRequest)
+	}
+	return true, &e, nil
+}
+
 // flowCursor writes the place of a task in its board column as
 // "f<rank>.<status changed, µs>.<task id>"; parseFlowCursor reads it back.
 // The id breaks ties: numbers repeat across projects (ADR-0022).
@@ -421,10 +451,18 @@ func (s *server) CreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	in := tasks.NewTask{
 		Title: req.Title, Body: deref(req.Body), ProjectID: req.ProjectId, QueueID: req.QueueId, TopicID: req.TopicId, AssigneeID: req.AssigneeId,
-		ConversationID: req.ConversationId, FileIDs: deref(req.FileIds), TagIDs: deref(req.TagIds),
+		ConversationID: req.ConversationId, FileIDs: deref(req.FileIds), TagIDs: deref(req.TagIds), Kind: string(deref(req.Kind)), EpicID: req.EpicId,
 	}
 	if req.Priority != nil {
 		in.Priority = string(*req.Priority)
+	}
+	if req.DueOn != nil {
+		due, err := tasks.ParseDue(req.DueOn.Format(time.DateOnly))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		in.DueOn = due
 	}
 	t, err := s.tasks.Create(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), in)
 	if err == nil {
@@ -487,9 +525,10 @@ func (s *server) UpdateTask(w http.ResponseWriter, r *http.Request, id oapi.Id) 
 	if !s.activeMember(w, r, p, req.AssigneeId) {
 		return
 	}
-	t, err := s.tasks.Update(r.Context(), p.WorkspaceID, p.UserID, id, tasks.Update{
+	t, err := s.tasks.Update(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), id, tasks.Update{
 		Version: req.Version, Title: req.Title, Body: req.Body, Status: string(req.Status), Priority: string(req.Priority),
 		QueueID: req.QueueId, TopicID: req.TopicId, AssigneeID: req.AssigneeId, TagIDs: req.TagIds, BlockedReason: req.BlockedReason,
+		DueOn: req.DueOn, Kind: string(deref(req.Kind)), EpicID: req.EpicId,
 	})
 	if err == nil {
 		err = s.tasks.FillWaiting(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), &t)
@@ -791,13 +830,26 @@ func memberDetail(err error) string {
 }
 
 func taskBody(t tasks.Task) oapi.Task {
-	return oapi.Task{
+	out := oapi.Task{
 		Id: t.ID, ProjectId: t.ProjectID, ProjectKey: t.ProjectKey, Number: t.Number, Ref: t.Ref, QueueId: t.QueueID, TopicId: t.TopicID, Title: t.Title, Body: t.Body, Status: oapi.TaskStatus(t.Status),
 		Priority: oapi.TaskPriority(t.Priority), AssigneeId: t.AssigneeID, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt,
 		UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt, StatusChangedAt: t.StatusChangedAt, BlockedReason: t.BlockedReason, Version: t.Version,
 		ConversationIds: nonNil(t.ConversationIDs), ConversationCount: t.ConversationCount, Files: taskFileList(t.Files), TagIds: nonNil(t.TagIDs),
-		WaitingOn: blockerList(t.WaitingOn),
+		WaitingOn: blockerList(t.WaitingOn), DueInDays: t.DueInDays, Kind: oapi.TaskKind(t.Kind),
 	}
+	if t.DueOn != nil {
+		out.DueOn = &openapi_types.Date{Time: *t.DueOn}
+	}
+	if e := t.Epic; e != nil {
+		out.Epic = &oapi.TaskEpic{Id: e.ID}
+		if e.Ref != "" {
+			out.Epic.Ref, out.Epic.Title = &e.Ref, &e.Title
+		}
+	}
+	if pr := t.Progress; pr != nil {
+		out.EpicProgress = &oapi.TaskEpicProgress{Total: pr.Total, Closed: pr.Closed}
+	}
+	return out
 }
 
 func taskTagBody(t tasks.Tag) oapi.Tag {

@@ -310,11 +310,12 @@ func (s *Service) recordBlocks(ctx context.Context, tx pgx.Tx, q *store.Queries,
 }
 
 // FillWaiting writes what a task waits for: the open tasks that block it,
-// as the viewer sees them.
+// as the viewer sees them; with them its epic, the progress of an epic and
+// the days until it is due (ADR-0023).
 func (s *Service) FillWaiting(ctx context.Context, workspaceID uuid.UUID, v Viewer, t *Task) error {
 	items := []Task{*t}
 	err := s.db.InTenantTx(ctx, workspaceID, func(tx pgx.Tx) error {
-		return fillWaiting(ctx, store.New(tx), workspaceID, v, items)
+		return s.fillViewed(ctx, store.New(tx), workspaceID, v, items)
 	})
 	*t = items[0]
 	if err != nil {
@@ -401,6 +402,7 @@ func (s *Service) CloseAsDuplicate(ctx context.Context, workspaceID uuid.UUID, v
 		row, err := q.UpdateTask(ctx, store.UpdateTaskParams{
 			QueueID: cur.QueueID, TopicID: cur.TopicID, Title: cur.Title, Body: cur.Body, Status: StatusCanceled, Priority: cur.Priority,
 			AssigneeID: cur.AssigneeID, ClosedAt: &now, UpdatedAt: now, BlockedReason: nil, ReviewFrom: nil,
+			DueOn: cur.DueOn, Kind: cur.Kind, EpicID: cur.EpicID,
 			WorkspaceID: workspaceID, ID: taskID,
 		})
 		if err != nil {

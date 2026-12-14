@@ -1,6 +1,8 @@
 -- name: InsertTask :one
-INSERT INTO tasks (id, workspace_id, project_id, number, queue_id, topic_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, status_changed_at)
-VALUES (@id, @workspace_id, @project_id, @number, sqlc.narg(queue_id), sqlc.narg(topic_id), @title, @body, 'open', @priority, sqlc.narg(assignee_id), sqlc.narg(created_by), @created_at, @created_at, @created_at)
+INSERT INTO tasks (id, workspace_id, project_id, number, queue_id, topic_id, title, body, status, priority, assignee_id, created_by, created_at, updated_at, status_changed_at,
+                   due_on, kind, epic_id)
+VALUES (@id, @workspace_id, @project_id, @number, sqlc.narg(queue_id), sqlc.narg(topic_id), @title, @body, 'open', @priority, sqlc.narg(assignee_id), sqlc.narg(created_by), @created_at, @created_at, @created_at,
+        sqlc.narg(due_on), @kind, sqlc.narg(epic_id))
 RETURNING *;
 
 -- name: GetTask :one
@@ -19,9 +21,10 @@ VALUES (@workspace_id, @project_id, @number, @task_id, @created_at);
 
 -- name: MoveTask :one
 -- Puts the task in another project under a new number, with its queue and
--- assignee there; the rest stays.
+-- assignee there, out of its epic (ADR-0023); the rest stays.
 UPDATE tasks
-SET project_id = @project_id, number = @number, queue_id = sqlc.narg(queue_id), assignee_id = sqlc.narg(assignee_id),
+SET project_id = @project_id, number = @number, queue_id = sqlc.narg(queue_id), assignee_id = sqlc.narg(assignee_id), epic_id = NULL,
+    due_notice = CASE WHEN assignee_id IS NOT DISTINCT FROM sqlc.narg(assignee_id) THEN due_notice END,
     review_from = CASE WHEN sqlc.narg(assignee_id)::uuid IS NULL THEN NULL ELSE review_from END,
     updated_at = @updated_at, version = version + 1
 WHERE workspace_id = @workspace_id AND id = @id
@@ -32,12 +35,17 @@ SELECT * FROM tasks WHERE workspace_id = @workspace_id AND id = @id FOR UPDATE;
 
 -- name: UpdateTask :one
 -- status_changed_at moves only when the status does: the board counts the
--- time in a column from it.
+-- time in a column from it. due_notice is forgotten when the due date or
+-- the assignee changes or a closed task opens, so the notices of ADR-0023
+-- go again.
 UPDATE tasks
 SET queue_id = sqlc.narg(queue_id), topic_id = sqlc.narg(topic_id), title = @title, body = @body, status = @status, priority = @priority,
     assignee_id = sqlc.narg(assignee_id), closed_at = sqlc.narg(closed_at), updated_at = @updated_at,
     blocked_reason = sqlc.narg(blocked_reason), review_from = sqlc.narg(review_from),
     status_changed_at = CASE WHEN status = @status THEN status_changed_at ELSE @updated_at END,
+    due_on = sqlc.narg(due_on), kind = sqlc.arg(kind), epic_id = sqlc.narg(epic_id),
+    due_notice = CASE WHEN due_on IS NOT DISTINCT FROM sqlc.narg(due_on) AND assignee_id IS NOT DISTINCT FROM sqlc.narg(assignee_id)
+                       AND closed_at IS NULL THEN due_notice END,
     version = version + 1
 WHERE workspace_id = @workspace_id AND id = @id
 RETURNING *;
@@ -50,7 +58,9 @@ DELETE FROM tasks WHERE workspace_id = @workspace_id AND id = @id;
 -- the task before_id (NULL: from the newest); ids are UUIDv7, so they
 -- order by creation, and numbers repeat across projects. open_only and closed_only pick the state; assignee_id and
 -- queue_id and topic_id filter when set; unassigned, no_queue and no_topic
--- ask for NULL; tag_id keeps the tasks with that tag.
+-- ask for NULL; tag_id keeps the tasks with that tag. epic_id keeps the
+-- subtasks of an epic, no_epic the tasks out of epics; due is overdue,
+-- soon (today or tomorrow, today the workspace's) or none (ADR-0023).
 SELECT t.* FROM tasks t
 WHERE t.workspace_id = @workspace_id
   AND (sqlc.narg(before_id)::uuid IS NULL OR t.id < sqlc.narg(before_id)::uuid)
@@ -66,6 +76,13 @@ WHERE t.workspace_id = @workspace_id
   AND (NOT @no_topic::boolean OR t.topic_id IS NULL)
   AND (sqlc.narg(blocked)::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = sqlc.narg(blocked)::boolean)
   AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(kind)::text IS NULL OR t.kind = sqlc.narg(kind)::text)
+  AND (sqlc.narg(epic_id)::uuid IS NULL OR t.epic_id = sqlc.narg(epic_id)::uuid)
+  AND (NOT @no_epic::boolean OR t.epic_id IS NULL)
+  AND (@due::text = ''
+       OR (@due::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < @today::date)
+       OR (@due::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN @today::date AND @soon_until::date)
+       OR (@due::text = 'none' AND t.due_on IS NULL))
   AND (sqlc.narg(tag_id)::uuid IS NULL OR EXISTS (
        SELECT 1 FROM task_tag_links l
        WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = sqlc.narg(tag_id)::uuid))
@@ -78,7 +95,8 @@ LIMIT @lim;
 -- order of its column, with the size of the column. An open column puts the
 -- most urgent first, then the one standing longest in it; done and canceled
 -- hold the tasks closed since closed_since, the latest first, and canceled
--- only when asked. The filters are those of ListTasks.
+-- only when asked. The filters are those of ListTasks; epics are not on
+-- the board (ADR-0023).
 WITH ranked AS (
     SELECT t.id,
            count(*) OVER (PARTITION BY t.status) AS column_count,
@@ -88,7 +106,7 @@ WITH ranked AS (
                CASE WHEN t.closed_at IS NULL THEN t.id END,
                t.status_changed_at DESC, t.id DESC) AS pos
     FROM tasks t
-    WHERE t.workspace_id = @workspace_id
+    WHERE t.workspace_id = @workspace_id AND t.kind = 'task'
       AND (t.closed_at IS NULL OR (t.status_changed_at >= @closed_since::timestamptz AND (t.status = 'done' OR @canceled::boolean)))
       AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
       AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
@@ -99,6 +117,12 @@ WITH ranked AS (
       AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)
       AND (NOT @no_topic::boolean OR t.topic_id IS NULL)
       AND (sqlc.narg(blocked)::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = sqlc.narg(blocked)::boolean)
+      AND (sqlc.narg(epic_id)::uuid IS NULL OR t.epic_id = sqlc.narg(epic_id)::uuid)
+      AND (NOT @no_epic::boolean OR t.epic_id IS NULL)
+      AND (@due::text = ''
+           OR (@due::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < @today::date)
+           OR (@due::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN @today::date AND @soon_until::date)
+           OR (@due::text = 'none' AND t.due_on IS NULL))
       AND (sqlc.narg(tag_id)::uuid IS NULL OR EXISTS (
            SELECT 1 FROM task_tag_links l
            WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = sqlc.narg(tag_id)::uuid))
@@ -116,7 +140,7 @@ ORDER BY t.status, r.pos;
 -- top. closed_order is the order of done and canceled, latest first;
 -- closed_since, when set, keeps the tasks closed since then.
 SELECT t.* FROM tasks t
-WHERE t.workspace_id = @workspace_id AND t.status = @status
+WHERE t.workspace_id = @workspace_id AND t.status = @status AND t.kind = 'task'
   AND (sqlc.narg(closed_since)::timestamptz IS NULL OR t.closed_at IS NULL OR t.status_changed_at >= sqlc.narg(closed_since)::timestamptz)
   AND (sqlc.narg(after_id)::uuid IS NULL OR CASE WHEN @closed_order::boolean
        THEN (t.status_changed_at, t.id) < (@after_changed::timestamptz, sqlc.narg(after_id)::uuid)
@@ -131,6 +155,12 @@ WHERE t.workspace_id = @workspace_id AND t.status = @status
   AND (sqlc.narg(topic_id)::uuid IS NULL OR t.topic_id = sqlc.narg(topic_id)::uuid)
   AND (NOT @no_topic::boolean OR t.topic_id IS NULL)
   AND (sqlc.narg(blocked)::boolean IS NULL OR (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id)) = sqlc.narg(blocked)::boolean)
+  AND (sqlc.narg(epic_id)::uuid IS NULL OR t.epic_id = sqlc.narg(epic_id)::uuid)
+  AND (NOT @no_epic::boolean OR t.epic_id IS NULL)
+  AND (@due::text = ''
+       OR (@due::text = 'overdue' AND t.closed_at IS NULL AND t.due_on < @today::date)
+       OR (@due::text = 'soon' AND t.closed_at IS NULL AND t.due_on BETWEEN @today::date AND @soon_until::date)
+       OR (@due::text = 'none' AND t.due_on IS NULL))
   AND (sqlc.narg(tag_id)::uuid IS NULL OR EXISTS (
        SELECT 1 FROM task_tag_links l
        WHERE l.workspace_id = t.workspace_id AND l.task_id = t.id AND l.tag_id = sqlc.narg(tag_id)::uuid))
@@ -423,11 +453,11 @@ WHERE m.workspace_id = @workspace_id AND m.user_id = @user_id AND m.is_active;
 -- name: FlowTasks :many
 -- The tasks the flow metrics read (ADR-0019, K3): open ones and those
 -- closed since the period began, the newest first, with the filters and
--- the visibility of BoardTasks.
+-- the visibility of BoardTasks. Epics are not on the board (ADR-0023).
 SELECT t.id, t.project_id, t.number, t.title, t.status, t.created_at, t.status_changed_at, t.closed_at,
        (t.blocked_reason IS NOT NULL OR task_waiting(t.workspace_id, t.id))::boolean AS blocked
 FROM tasks t
-WHERE t.workspace_id = @workspace_id
+WHERE t.workspace_id = @workspace_id AND t.kind = 'task'
   AND (t.closed_at IS NULL OR t.closed_at >= @since::timestamptz)
   AND (sqlc.narg(project_id)::uuid IS NULL OR t.project_id = sqlc.narg(project_id)::uuid)
   AND task_visible(t.workspace_id, t.project_id, t.created_by, t.assignee_id, @viewer::uuid, @see_all::boolean)
