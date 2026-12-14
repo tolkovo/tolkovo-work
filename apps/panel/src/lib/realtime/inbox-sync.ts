@@ -1,4 +1,4 @@
-import { fetchConversation, fetchTask, isApiError, type ApiClient, type Conversation, type Session, type Task } from "@tolkovo/api-client";
+import { fetchConversation, fetchTask, isApiError, type ApiClient, type Conversation, type Session, type Task, type TaskRole } from "@tolkovo/api-client";
 import { queryKeys } from "@tolkovo/api-client/react";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
@@ -28,6 +28,27 @@ type InboxSyncOptions = {
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/**
+ * What a task.changed tells the member `me`: from `notified` (ADR-0025), or, in an event
+ * written before it, from `assigned`, `unblocked` and `due_notice` for the assignee.
+ */
+export function taskNoticeFor(data: Record<string, unknown>, me: string): string | undefined {
+  if (Array.isArray(data.notified)) {
+    const n = data.notified.find((x): x is { user_id: string; kind: string } => {
+      const o = x as Record<string, unknown> | null;
+      return typeof o?.user_id === "string" && typeof o.kind === "string" && o.user_id === me;
+    });
+    return n?.kind;
+  }
+  if (str(data.assignee_id) !== me) return undefined;
+  const due = str(data.due_notice);
+  if (due === "due_soon" || due === "overdue") return due;
+  if (str(data.actor_id) === me) return undefined;
+  if (data.assigned === true) return "assigned";
+  if (data.unblocked === true) return "unblocked";
+  return undefined;
+}
 
 /**
  * Turns domain events into precise cache updates (docs/02 §10.4, docs/06 I-01). Event payloads
@@ -144,45 +165,26 @@ export function createInboxSync({ queryClient, api, batchMs = SYNC_BATCH_MS, onC
         roots.set("tasks", queryKeys.tasks);
         const taskId = str(event.data.task_id);
         const me = meId();
-        if (
-          onTaskAssigned &&
-          taskId &&
-          me &&
-          event.data.assigned === true &&
-          str(event.data.assignee_id) === me &&
-          str(event.data.actor_id) !== me &&
-          Date.now() - Date.parse(event.ts) < STALE_EVENT_MS
-        ) {
+        const notice = me && Date.now() - Date.parse(event.ts) < STALE_EVENT_MS ? taskNoticeFor(event.data, me) : undefined;
+        // The task is read again: the change may be undone by now.
+        const mine = (task: Task, ...roles: TaskRole[]) =>
+          !!me && (task.assignee_id === me || roles.some((role) => task.people[role].includes(me)));
+        if (onTaskAssigned && taskId && notice === "assigned") {
           void fetchTask(api, taskId).then(
-            (task) => !stopped && task.assignee_id === me && onTaskAssigned(task),
+            (task) => !stopped && mine(task, "assignee") && onTaskAssigned(task),
             () => undefined, // deleted or unreachable meanwhile: nothing to tell
           );
         }
-        if (
-          onTaskUnblocked &&
-          taskId &&
-          me &&
-          event.data.unblocked === true &&
-          str(event.data.assignee_id) === me &&
-          str(event.data.actor_id) !== me &&
-          Date.now() - Date.parse(event.ts) < STALE_EVENT_MS
-        ) {
+        if (onTaskUnblocked && taskId && notice === "unblocked") {
           void fetchTask(api, taskId).then(
-            (task) => !stopped && task.assignee_id === me && task.waiting_on.length === 0 && onTaskUnblocked(task),
+            (task) => !stopped && mine(task, "assignee") && task.waiting_on.length === 0 && onTaskUnblocked(task),
             () => undefined,
           );
         }
-        const due = event.data.due_notice;
-        if (
-          onTaskDue &&
-          taskId &&
-          me &&
-          (due === "due_soon" || due === "overdue") &&
-          str(event.data.assignee_id) === me &&
-          Date.now() - Date.parse(event.ts) < STALE_EVENT_MS
-        ) {
+        if (onTaskDue && taskId && (notice === "due_soon" || notice === "overdue")) {
+          const due = notice;
           void fetchTask(api, taskId).then(
-            (task) => !stopped && task.assignee_id === me && task.closed_at === null && onTaskDue(task, due),
+            (task) => !stopped && mine(task, "assignee", "responsible") && task.closed_at === null && onTaskDue(task, due),
             () => undefined,
           );
         }

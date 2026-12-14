@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeApi, json, ownerSession, problem, type FakeRoutes } from "../../test/fake-api";
 import { createPanelApiClient } from "../api";
 import { tabFilter } from "../inbox/tabs";
-import { createInboxSync } from "./inbox-sync";
+import { createInboxSync, taskNoticeFor } from "./inbox-sync";
 import { applySignal, useSignalStore } from "./signals";
 
 const conv = (id: string, minute: number, patch: Partial<Conversation> = {}): Conversation => ({
@@ -314,5 +314,32 @@ describe("createInboxSync", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(invalidate.mock.calls.map(([f]) => f?.queryKey)).toEqual([queue, queryKeys.contacts]);
     sync.stop();
+  });
+});
+
+describe("taskNoticeFor", () => {
+  it("reads notified (ADR-0025): each member their own notice, never someone else's", () => {
+    const data = {
+      assignee_id: "u1",
+      actor_id: "u3",
+      assigned: true,
+      notified: [
+        { user_id: "u1", kind: "assigned" },
+        { user_id: "u2", kind: "assigned" },
+        { user_id: "u4", kind: "review" },
+      ],
+    };
+    expect(taskNoticeFor(data, "u2")).toBe("assigned"); // the second assignee too
+    expect(taskNoticeFor(data, "u4")).toBe("review");
+    expect(taskNoticeFor(data, "u5")).toBeUndefined();
+    expect(taskNoticeFor({ ...data, notified: [] }, "u1")).toBeUndefined(); // notified wins over assigned
+  });
+
+  it("reads an event written before notified by its assignee fields", () => {
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u2", assigned: true }, "u1")).toBe("assigned");
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u1", assigned: true }, "u1")).toBeUndefined();
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: "u2", unblocked: true }, "u1")).toBe("unblocked");
+    expect(taskNoticeFor({ assignee_id: "u1", actor_id: null, due_notice: "overdue" }, "u1")).toBe("overdue");
+    expect(taskNoticeFor({ assignee_id: "u2", actor_id: null, due_notice: "overdue" }, "u1")).toBeUndefined();
   });
 });

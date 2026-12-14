@@ -111,7 +111,7 @@ func (s *Service) Move(ctx context.Context, workspaceID uuid.UUID, v Viewer, tas
 		}
 		// The people and queue lines, the newcomers' notices and the event;
 		// a task left without an assignee is news to its new queue.
-		told := map[uuid.UUID]bool{actor: true}
+		told := newNotices(actor)
 		if err := s.recordPeople(ctx, tx, q, row, written, &actor, told); err != nil {
 			return err
 		}
@@ -122,6 +122,9 @@ func (s *Service) Move(ctx context.Context, workspaceID uuid.UUID, v Viewer, tas
 			if err := s.notifyQueue(ctx, tx, q, row, told); err != nil {
 				return err
 			}
+		}
+		if err := event(ctx, tx, row, &actor, assignedNow(cur, row), false, told); err != nil {
+			return err
 		}
 		if out, err = loadTask(ctx, q, workspaceID, taskID); err != nil {
 			return err

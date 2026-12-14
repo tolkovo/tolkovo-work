@@ -297,16 +297,68 @@ func setPeople(
 	return w, nil
 }
 
+// notices collects what one change tells whom (ADR-0025, R2): a member
+// gets one notice, the first; those skipped (the actor) get none. The
+// task.changed event carries the list, so each panel shows its member's.
+type notices struct {
+	skip map[uuid.UUID]bool
+	sent []Told
+}
+
+// Told is one notice of a change: the member and what it is about.
+type Told struct {
+	UserID uuid.UUID `json:"user_id"`
+	Kind   string    `json:"kind"`
+}
+
+// newNotices leaves skip out of the notices; uuid.Nil (the bot) skips nobody.
+func newNotices(skip ...uuid.UUID) *notices {
+	n := &notices{skip: map[uuid.UUID]bool{}}
+	for _, id := range skip {
+		if id != uuid.Nil {
+			n.skip[id] = true
+		}
+	}
+	return n
+}
+
+// take marks those of ids not told yet as told of kind and returns them.
+func (n *notices) take(kind string, ids []uuid.UUID) []uuid.UUID {
+	var out []uuid.UUID
+	for _, id := range ids {
+		if n.skip[id] {
+			continue
+		}
+		n.skip[id] = true
+		n.sent = append(n.sent, Told{UserID: id, Kind: kind})
+		out = append(out, id)
+	}
+	return out
+}
+
+// list is what the event carries; empty, never nil.
+func (n *notices) list() []Told {
+	if n == nil || n.sent == nil {
+		return []Told{}
+	}
+	return n.sent
+}
+
+// tell sends kind to those of ids the change has not told yet.
+func (s *Service) tell(ctx context.Context, tx pgx.Tx, row store.Task, told *notices, kind string, ids []uuid.UUID) error {
+	return s.notify(ctx, tx, row, kind, told.take(kind, ids))
+}
+
 // roleNotice is the notice of a member put in a role.
 var roleNotice = map[string]string{
 	RoleReporter: NoticeReporter, RoleAssignee: NoticeAssigned, RoleTester: NoticeTester, RoleResponsible: NoticeResponsible,
 }
 
 // recordPeople writes a feed line for each role that changed and tells
-// the newcomers of an open task, except the actor; told collects who got a
-// notice, so one change tells a member once.
+// the newcomers of an open task; told skips the actor and tells a member
+// once a change.
 func (s *Service) recordPeople(
-	ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, w peopleWrite, actor *uuid.UUID, told map[uuid.UUID]bool,
+	ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, w peopleWrite, actor *uuid.UUID, told *notices,
 ) error {
 	for _, d := range w.diffs {
 		meta := map[string]any{"role": d.role, "people_added": orEmpty(d.added), "people_removed": orEmpty(d.removed)}
@@ -316,14 +368,7 @@ func (s *Service) recordPeople(
 		if closed(row.Status) {
 			continue
 		}
-		var users []uuid.UUID
-		for _, id := range d.added {
-			if (actor == nil || id != *actor) && !told[id] {
-				users = append(users, id)
-				told[id] = true
-			}
-		}
-		if err := s.notify(ctx, tx, row, roleNotice[d.role], users); err != nil {
+		if err := s.tell(ctx, tx, row, told, roleNotice[d.role], d.added); err != nil {
 			return err
 		}
 	}
@@ -334,7 +379,7 @@ func (s *Service) recordPeople(
 // the checkers when the task goes to review, the assignees when it comes
 // back to work from review or verified. The actor and those told already
 // are left out.
-func (s *Service) notifyTurn(ctx context.Context, tx pgx.Tx, from, to string, row store.Task, p People, actor uuid.UUID, told map[uuid.UUID]bool) error {
+func (s *Service) notifyTurn(ctx context.Context, tx pgx.Tx, from, to string, row store.Task, p People, told *notices) error {
 	var kind string
 	switch {
 	case to == StatusReview && from != StatusReview:
@@ -344,14 +389,7 @@ func (s *Service) notifyTurn(ctx context.Context, tx pgx.Tx, from, to string, ro
 	default:
 		return nil
 	}
-	var users []uuid.UUID
-	for _, id := range Turn(to, p) {
-		if id != actor && !told[id] {
-			users = append(users, id)
-			told[id] = true
-		}
-	}
-	return s.notify(ctx, tx, row, kind, users)
+	return s.tell(ctx, tx, row, told, kind, Turn(to, p))
 }
 
 // sameSet reports whether a and b hold the same ids.

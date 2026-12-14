@@ -50,10 +50,11 @@ func (s *Service) HandOver(ctx context.Context, tx pgx.Tx, workspaceID, actorID,
 		if err != nil {
 			return fmt.Errorf("hand over tasks: %w", err)
 		}
-		if err := s.recordPeople(ctx, tx, q, row, written, &actorID, map[uuid.UUID]bool{}); err != nil {
+		told := newNotices(actorID)
+		if err := s.recordPeople(ctx, tx, q, row, written, &actorID, told); err != nil {
 			return fmt.Errorf("hand over tasks: %w", err)
 		}
-		if err := changed(ctx, tx, row, &actorID, !sameID(cur.AssigneeID, row.AssigneeID) && row.AssigneeID != nil); err != nil {
+		if err := event(ctx, tx, row, &actorID, assignedNow(cur, row), false, told); err != nil {
 			return fmt.Errorf("hand over tasks: %w", err)
 		}
 	}

@@ -278,7 +278,8 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 		}
 		out.ConversationIDs, out.ConversationCount = []uuid.UUID{*in.ConversationID}, 1
 	}
-	if err := s.notifyNew(ctx, tx, q, row, written.after, actorID); err != nil {
+	told := newNotices(actorID)
+	if err := s.notifyNew(ctx, tx, q, row, written.after, told); err != nil {
 		return Task{}, err
 	}
 	if err := epicChanged(ctx, tx, q, workspaceID, row.EpicID, actor); err != nil {
@@ -292,7 +293,7 @@ func (s *Service) create(ctx context.Context, tx pgx.Tx, workspaceID uuid.UUID, 
 	if err := s.fillViewed(ctx, q, workspaceID, viewer, items); err != nil {
 		return Task{}, err
 	}
-	return items[0], changed(ctx, tx, row, actor, row.AssigneeID != nil)
+	return items[0], event(ctx, tx, row, actor, row.AssigneeID != nil, false, told)
 }
 
 // newPeople is the change that gives a new task its people: the creator
@@ -776,7 +777,7 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 				}
 			}
 		}
-		told := map[uuid.UUID]bool{}
+		told := newNotices(actorID)
 		if err := s.recordPeople(ctx, tx, q, row, written, &actorID, told); err != nil {
 			return err
 		}
@@ -784,9 +785,12 @@ func (s *Service) Update(ctx context.Context, workspaceID uuid.UUID, v Viewer, t
 			return err
 		}
 		if cur.Status != row.Status {
-			if err := s.notifyTurn(ctx, tx, cur.Status, row.Status, row, written.after, actorID, told); err != nil {
+			if err := s.notifyTurn(ctx, tx, cur.Status, row.Status, row, written.after, told); err != nil {
 				return err
 			}
+		}
+		if err := event(ctx, tx, row, &actorID, assignedNow(cur, row), false, told); err != nil {
+			return err
 		}
 		out = taskFrom(row)
 		if err := fillRef(ctx, q, workspaceID, &out); err != nil {
@@ -909,7 +913,12 @@ func (s *Service) recordChanges(ctx context.Context, tx pgx.Tx, q *store.Queries
 			}
 		}
 	}
-	return changed(ctx, tx, row, &actorID, row.AssigneeID != nil && !sameID(cur.AssigneeID, row.AssigneeID))
+	return nil
+}
+
+// assignedNow: the change gave the task a new first assignee.
+func assignedNow(cur, row store.Task) bool {
+	return row.AssigneeID != nil && !sameID(cur.AssigneeID, row.AssigneeID)
 }
 
 // recordStatus tells the linked conversations that the task was closed or
@@ -1144,19 +1153,10 @@ func (s *Service) addActivity(
 }
 
 // notifyNew tells members about a new task: its people by role, and the
-// members of its queue when it has no assignee. The creator is never told
-// about their own task.
-func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, p People, actorID uuid.UUID) error {
-	told := map[uuid.UUID]bool{actorID: true}
+// members of its queue when it has no assignee. told skips the creator.
+func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, p People, told *notices) error {
 	for _, role := range []string{RoleAssignee, RoleResponsible, RoleTester, RoleReporter} {
-		var users []uuid.UUID
-		for _, id := range p.Of(role) {
-			if !told[id] {
-				users = append(users, id)
-				told[id] = true
-			}
-		}
-		if err := s.notify(ctx, tx, row, roleNotice[role], users); err != nil {
+		if err := s.tell(ctx, tx, row, told, roleNotice[role], p.Of(role)); err != nil {
 			return err
 		}
 	}
@@ -1167,8 +1167,8 @@ func (s *Service) notifyNew(ctx context.Context, tx pgx.Tx, q *store.Queries, ro
 }
 
 // notifyQueue tells the members of the task's queue about a task without
-// an assignee, except those in told.
-func (s *Service) notifyQueue(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, told map[uuid.UUID]bool) error {
+// an assignee, except those told already.
+func (s *Service) notifyQueue(ctx context.Context, tx pgx.Tx, q *store.Queries, row store.Task, told *notices) error {
 	if row.QueueID == nil {
 		return nil
 	}
@@ -1176,13 +1176,7 @@ func (s *Service) notifyQueue(ctx context.Context, tx pgx.Tx, q *store.Queries, 
 	if err != nil {
 		return err
 	}
-	users := make([]uuid.UUID, 0, len(ids))
-	for _, id := range ids {
-		if !told[id] {
-			users = append(users, id)
-		}
-	}
-	return s.notify(ctx, tx, row, NoticeQueued, users)
+	return s.tell(ctx, tx, row, told, NoticeQueued, ids)
 }
 
 func (s *Service) notify(ctx context.Context, tx pgx.Tx, row store.Task, kind string, users []uuid.UUID) error {
@@ -1192,20 +1186,35 @@ func (s *Service) notify(ctx context.Context, tx pgx.Tx, row store.Task, kind st
 	return s.opts.Notifier.TaskNotify(ctx, tx, Notice{WorkspaceID: row.WorkspaceID, TaskID: row.ID, Kind: kind, UserIDs: users})
 }
 
-// changed tells clients to fetch the task and the list again. assigned:
-// this change gave the task to its assignee, so their panel may tell them.
-// actor is nil for the AI bot.
+// changed tells clients to fetch the task and the list again; it told
+// nobody. actor is nil for the AI bot.
 func changed(ctx context.Context, tx pgx.Tx, row store.Task, actor *uuid.UUID, assigned bool) error {
-	return changedWith(ctx, tx, row, actor, assigned, false)
+	return event(ctx, tx, row, actor, assigned, false, nil)
 }
 
-// changedWith is changed with unblocked: the task waits for nothing now,
-// so its assignee's panel may tell them (ADR-0022, P3).
-func changedWith(ctx context.Context, tx pgx.Tx, row store.Task, actor *uuid.UUID, assigned, unblocked bool) error {
-	return outbox.Add(ctx, tx, row.WorkspaceID, "task.changed", map[string]any{
-		"task_id": row.ID, "project_id": row.ProjectID, "assignee_id": row.AssigneeID, "actor_id": actor, "assigned": assigned,
-		"unblocked": unblocked,
-	})
+// event is the task.changed of a change: whose turn it is now and whom the
+// change told of what (ADR-0025, R2), besides the fields the panels of
+// before read: assigned (a new first assignee) and unblocked (the task
+// waits for nothing now, ADR-0022). Call it after the notices.
+func event(ctx context.Context, tx pgx.Tx, row store.Task, actor *uuid.UUID, assigned, unblocked bool, told *notices) error {
+	payload, err := eventPayload(ctx, store.New(tx), row, actor, told)
+	if err != nil {
+		return err
+	}
+	payload["assigned"], payload["unblocked"] = assigned, unblocked
+	return outbox.Add(ctx, tx, row.WorkspaceID, "task.changed", payload)
+}
+
+// eventPayload holds the fields every task.changed carries: ids only.
+func eventPayload(ctx context.Context, q *store.Queries, row store.Task, actor *uuid.UUID, told *notices) (map[string]any, error) {
+	people, err := peopleOf(ctx, q, row.WorkspaceID, []uuid.UUID{row.ID})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"task_id": row.ID, "project_id": row.ProjectID, "assignee_id": row.AssigneeID, "actor_id": actor,
+		"turn": orEmpty(Turn(row.Status, people[row.ID])), "notified": told.list(),
+	}, nil
 }
 
 // projectChanged tells clients to fetch the projects again.

@@ -81,6 +81,12 @@ func TestTaskPeople_TurnAndNotices(t *testing.T) {
 	if !slices.Equal(task.Turn, []uuid.UUID{qaID}) {
 		t.Fatalf("review with a tester: %v", task.Turn)
 	}
+	// The event of that change carries the turn and whom it told, and only one event.
+	if n := in.e.ownerCount(`SELECT count(*) FROM outbox_events WHERE topic = 'task.changed' AND payload->>'task_id' = $1
+		AND payload->'turn' = $2::jsonb AND payload->'notified' = $3::jsonb`, task.Id.String(),
+		`["`+qaID.String()+`"]`, `[{"user_id":"`+qaID.String()+`","kind":"review"}]`); n != 1 {
+		t.Fatalf("review event: %d", n)
+	}
 	task = put(qa, task, func(b map[string]any) { b["status"] = "verified" })
 	if !slices.Equal(task.Turn, []uuid.UUID{devID}) {
 		t.Fatalf("verified: %v", task.Turn)

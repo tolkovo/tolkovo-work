@@ -34,12 +34,14 @@ const (
 )
 
 const mcpInstructions = `Tolkovo tasks: a tracker for developers and the IT team. Tasks have a number (#42), a status ` +
-	`(open, in_progress, review, verified, done, canceled), a priority (low, normal, high, urgent), an assignee ` +
-	`and a queue. Review means the change is on the dev server and is being checked, verified means it was ` +
-	`checked and waits for production, done means it is in production. ` +
+	`(open, in_progress, review, verified, done, canceled), a priority (low, normal, high, urgent), a queue and ` +
+	`people by role: reporters (who set it), assignees (who do it), testers (who check it) and the responsible. ` +
+	`Review means the change is on the dev server and is being checked, verified means it was ` +
+	`checked and waits for production, done means it is in production. turn says whose move it is: the ` +
+	`assignees, but in review the testers, or the reporters when there are none. ` +
 	`You act as the member who issued the token, with their rights. Take a task by putting it in_progress ` +
-	`(it goes to you when nobody has it), write what you did in a comment, and put it in review when it is ` +
-	`on the dev server: it then goes to its author for checking, and comes back to you in progress if the ` +
+	`(you become its assignee when it has none), write what you did in a comment, and put it in review when it is ` +
+	`on the dev server: you stay its assignee, the checkers are told, and it comes back to you in progress if the ` +
 	`check fails. Close it as done only when it is in production. ` +
 	`When work stops on something outside it (an answer, an access, another task), set blocked_reason and ` +
 	`keep the status; take the mark off with "" when the work can go on. ` +

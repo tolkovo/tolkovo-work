@@ -97,13 +97,16 @@ func (s *Service) dueNotice(ctx context.Context, workspaceID, taskID uuid.UUID) 
 		if len(to) == 0 {
 			return nil
 		}
-		if err := s.notify(ctx, tx, row, kind, to); err != nil {
+		told := newNotices()
+		if err := s.tell(ctx, tx, row, told, kind, to); err != nil {
 			return err
 		}
-		return outbox.Add(ctx, tx, workspaceID, "task.changed", map[string]any{
-			"task_id": row.ID, "project_id": row.ProjectID, "assignee_id": row.AssigneeID, "actor_id": nil,
-			"assigned": false, "unblocked": false, "due_notice": kind,
-		})
+		payload, err := eventPayload(ctx, q, row, nil, told)
+		if err != nil {
+			return err
+		}
+		payload["assigned"], payload["unblocked"], payload["due_notice"] = false, false, kind
+		return outbox.Add(ctx, tx, workspaceID, "task.changed", payload)
 	})
 }
 

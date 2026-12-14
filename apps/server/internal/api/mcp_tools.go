@@ -72,17 +72,35 @@ var (
 	startProp = map[string]any{"type": "string", "description": "The day work on the task starts, YYYY-MM-DD, not after the due date."}
 	kindProp  = map[string]any{"type": "string", "enum": []string{tasks.KindTask, tasks.KindEpic}, "description": "task (the default) or epic."}
 	epicProp  = map[string]any{"type": "string", "description": "The epic to put the task in, as ref (CRM-12); an epic of the same project."}
+	// peopleProp sets the people of roles (ADR-0025).
+	peopleProp = map[string]any{
+		"type": "object", "additionalProperties": false,
+		"description": `People by role, each "me" or a member id, up to 10 a role; a role given replaces its people, [] clears it, ` +
+			"a role absent stays. assignee: who does it; tester: who checks it in review; reporter: who set it and checks it " +
+			"when there are no testers; responsible: who answers for the due date.",
+		"properties": map[string]any{
+			tasks.RoleReporter: peopleListProp, tasks.RoleAssignee: peopleListProp,
+			tasks.RoleTester: peopleListProp, tasks.RoleResponsible: peopleListProp,
+		},
+	}
+	peopleListProp = map[string]any{
+		"type": "array", "maxItems": tasks.MaxPeople, "uniqueItems": true, "items": map[string]any{"type": "string"},
+	}
 )
 
 var mcpTools = []mcpTool{
 	{
 		Name: "list_tasks", Title: "List tasks",
-		Description: "Tasks, newest first. By default the open tasks assigned to you.",
+		Description: "Tasks, newest first. By default the open tasks assigned to you; mine: the tasks whose turn is yours " +
+			"or that you answer for.",
 		InputSchema: object(nil, map[string]any{
 			"project":  withDescription(projectProp, "Only the tasks of this project: its key (CRM) or id from list_projects."),
 			"state":    map[string]any{"type": "string", "enum": []string{"open", "closed", "all"}, "default": "open"},
 			"status":   statusProp,
-			"assignee": map[string]any{"type": "string", "description": `"me" (default), "none", "anyone" or a member id.`},
+			"assignee": map[string]any{"type": "string", "description": `"me" (default unless mine or person), "none", "anyone" or a member id; any of the assignees.`},
+			"mine":     map[string]any{"type": "boolean", "description": "Only your tasks: your turn by the status, or you are responsible."},
+			"person":   map[string]any{"type": "string", "description": `Only the tasks where this member ("me" or a member id) has a role.`},
+			"role":     map[string]any{"type": "string", "enum": tasks.Roles, "description": "With person: the role they have."},
 			"queue":    queueProp,
 			"tag":      map[string]any{"type": "string", "maxLength": tasks.MaxTagName, "description": "Only tasks with this tag: its name from list_tags."},
 			"blocked":  map[string]any{"type": "boolean", "description": "true: only the blocked tasks; false: only the others."},
@@ -157,7 +175,8 @@ var mcpTools = []mcpTool{
 			"title":    map[string]any{"type": "string", "minLength": 1, "maxLength": tasks.MaxTitle},
 			"body":     map[string]any{"type": "string", "maxLength": tasks.MaxBody, "description": "The description, Markdown."},
 			"priority": priorityProp,
-			"assignee": assigneeProp,
+			"assignee": withDescription(assigneeProp, `The one assignee: "me", "none" or a member id; not with people.assignee.`),
+			"people":   withDescription(peopleProp, `People by role, each "me" or a member id, up to 10 a role; you are the reporter unless reporter is given.`),
 			"queue":    queueProp,
 			"tags":     tagsProp,
 		}),
@@ -166,7 +185,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name: "update_task", Title: "Change a task",
-		Description: "Changes only the fields given. Putting a task in_progress without an assignee gives it to you; " +
+		Description: "Changes only the fields given. Putting a task in_progress without an assignee makes you its assignee; " +
 			"review: on the dev server for checking; verified: checked, waits for production; " +
 			"done (in production) or canceled closes it, and its waiting conversations go back to their operators. " +
 			"blocked_reason marks an open task as blocked by something outside the work (an answer, an access, another task); " +
@@ -181,7 +200,8 @@ var mcpTools = []mcpTool{
 			"body":           map[string]any{"type": "string", "maxLength": tasks.MaxBody},
 			"status":         statusProp,
 			"priority":       priorityProp,
-			"assignee":       assigneeProp,
+			"assignee":       withDescription(assigneeProp, `Replaces the assignees with this one: "me", "none" or a member id; people.assignee keeps several.`),
+			"people":         peopleProp,
 			"queue":          queueProp,
 			"tags":           withDescription(tagsProp, "Names of tags from list_tags; replace the task's tags, [] takes them all off."),
 			"blocked_reason": map[string]any{"type": "string", "maxLength": tasks.MaxBlockedReason, "description": `What blocks the task; "" unblocks it.`},
@@ -231,8 +251,8 @@ var mcpTools = []mcpTool{
 		Name: "move_task", Title: "Move a task to another project",
 		Description: "Moves the task to another project, where it takes the next number; its old ref keeps opening it. " +
 			"Conversations, links, comments, files, tags, status and priority stay. The queue must be of the new project " +
-			"(see list_queues) or none. The assignee stays if they work in the new project; otherwise give another one, none, " +
-			"or add_assignee to add them to the project. Returns the task under its new ref.",
+			"(see list_queues) or none. The people of the task stay if they work in the new project; otherwise give another " +
+			"assignee or none, or add_assignee to add them all to the project. Returns the task under its new ref.",
 		InputSchema: object([]string{"number", "project"}, map[string]any{
 			"number":  numberProp,
 			"project": withDescription(projectProp, "The new project, as key or id from list_projects."),
@@ -240,7 +260,7 @@ var mcpTools = []mcpTool{
 			"assignee": map[string]any{
 				"type": "string", "description": `"keep" (the default), "me", "none" or a member id.`,
 			},
-			"add_assignee": map[string]any{"type": "boolean", "description": "Add the assignee to the new project if they are not in it."},
+			"add_assignee": map[string]any{"type": "boolean", "description": "Add the assignee and the other people of the task to the new project if they are not in it."},
 		}),
 		Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
 		perm:        authz.TasksEdit, run: toolMoveTask,
@@ -325,6 +345,40 @@ func person(p authz.Principal, v string) (*uuid.UUID, error) {
 	return &id, nil
 }
 
+// mcpPeopleArg is the people argument: role → "me" or member ids.
+type mcpPeopleArg map[string][]string
+
+// change reads the people argument; nil when it is absent.
+func (a mcpPeopleArg) change(p authz.Principal) (*tasks.PeopleChange, error) {
+	if a == nil {
+		return nil, nil
+	}
+	var c tasks.PeopleChange
+	for role, list := range a {
+		ids := make([]uuid.UUID, 0, len(list))
+		for _, v := range list {
+			id, err := person(p, v)
+			if err != nil || id == nil {
+				return nil, argErr(`people.%s: each must be "me" or a member id`, role)
+			}
+			ids = append(ids, *id)
+		}
+		switch role {
+		case tasks.RoleReporter:
+			c.Reporter = &ids
+		case tasks.RoleAssignee:
+			c.Assignee = &ids
+		case tasks.RoleTester:
+			c.Tester = &ids
+		case tasks.RoleResponsible:
+			c.Responsible = &ids
+		default:
+			return nil, argErr("people: unknown role %q; roles are %v", role, tasks.Roles)
+		}
+	}
+	return &c, nil
+}
+
 func queueRef(v string) (*uuid.UUID, error) {
 	if v == "none" || v == "" {
 		return nil, nil
@@ -338,21 +392,26 @@ func queueRef(v string) (*uuid.UUID, error) {
 
 // mcpTask is a task as the model reads it.
 type mcpTask struct {
-	Ref       string     `json:"ref"` // CRM-41
-	Project   *mcpQueue  `json:"project"`
-	Number    int64      `json:"number"`
-	ID        uuid.UUID  `json:"id"`
-	Title     string     `json:"title"`
-	Status    string     `json:"status"`
-	Priority  string     `json:"priority"`
-	Assignee  *mcpPerson `json:"assignee"`
-	Queue     *mcpQueue  `json:"queue"`
-	Topic     *mcpQueue  `json:"topic"` // what customers asked about
-	Tags      []string   `json:"tags"`  // what the task is about
-	Body      *string    `json:"body,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	ClosedAt  *time.Time `json:"closed_at,omitempty"`
+	Ref      string    `json:"ref"` // CRM-41
+	Project  *mcpQueue `json:"project"`
+	Number   int64     `json:"number"`
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	Status   string    `json:"status"`
+	Priority string    `json:"priority"`
+	// Assignee is the first of the assignees.
+	Assignee *mcpPerson `json:"assignee"`
+	// People are the members of the task by role, roles without people left out.
+	People map[string][]mcpPerson `json:"people"`
+	// Turn is whose move it is by the status; empty when the task is closed.
+	Turn      []mcpPerson `json:"turn"`
+	Queue     *mcpQueue   `json:"queue"`
+	Topic     *mcpQueue   `json:"topic"` // what customers asked about
+	Tags      []string    `json:"tags"`  // what the task is about
+	Body      *string     `json:"body,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	ClosedAt  *time.Time  `json:"closed_at,omitempty"`
 	// BlockedReason is set while the task is blocked.
 	BlockedReason *string `json:"blocked_reason,omitempty"`
 	// WaitingOn are the open tasks that block it ("hidden" for one the caller does not see).
@@ -477,6 +536,14 @@ func (n names) person(id *uuid.UUID) *mcpPerson {
 	return &mcpPerson{ID: *id, Name: n.people[*id], You: *id == n.p.UserID}
 }
 
+func (n names) persons(ids []uuid.UUID) []mcpPerson {
+	out := make([]mcpPerson, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, *n.person(&id))
+	}
+	return out
+}
+
 func (n names) task(t tasks.Task, full bool) mcpTask {
 	out := mcpTask{
 		Ref: t.Ref, Project: &mcpQueue{ID: t.ProjectID, Name: n.projects[t.ProjectID]},
@@ -484,6 +551,12 @@ func (n names) task(t tasks.Task, full bool) mcpTask {
 		Assignee: n.person(t.AssigneeID), CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt,
 		LinkedConversations: max(len(t.ConversationIDs), t.ConversationCount), Tags: make([]string, 0, len(t.TagIDs)),
 		BlockedReason: t.BlockedReason, Kind: t.Kind, DueInDays: t.DueInDays,
+	}
+	out.People, out.Turn = map[string][]mcpPerson{}, n.persons(t.Turn)
+	for _, role := range tasks.Roles {
+		if ids := t.People.Of(role); len(ids) > 0 {
+			out.People[role] = n.persons(ids)
+		}
 	}
 	if t.StartOn != nil {
 		out.StartOn = t.StartOn.Format(time.DateOnly)
@@ -522,6 +595,9 @@ func toolListTasks(s *server, r *http.Request, p authz.Principal, raw json.RawMe
 		State    string `json:"state"`
 		Status   string `json:"status"`
 		Assignee string `json:"assignee"`
+		Mine     bool   `json:"mine"`
+		Person   string `json:"person"`
+		Role     string `json:"role"`
 		Queue    string `json:"queue"`
 		Tag      string `json:"tag"`
 		Blocked  *bool  `json:"blocked"`
@@ -554,7 +630,20 @@ func toolListTasks(s *server, r *http.Request, p authz.Principal, raw json.RawMe
 	default:
 		return nil, argErr(`state must be "open", "closed" or "all"`)
 	}
-	switch in.Assignee {
+	if in.Mine {
+		f.Mine = &p.UserID
+	}
+	if in.Person != "" {
+		if f.Person, err = person(p, in.Person); err != nil || f.Person == nil {
+			return nil, argErr(`person must be "me" or a member id`)
+		}
+	}
+	f.PersonRole = in.Role
+	assignee := in.Assignee
+	if assignee == "" && (in.Mine || f.Person != nil) {
+		assignee = "anyone"
+	}
+	switch assignee {
 	case "", "me":
 		f.AssigneeID = &p.UserID
 	case "anyone":
@@ -760,19 +849,24 @@ func toolListQueues(s *server, r *http.Request, p authz.Principal, raw json.RawM
 
 func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawMessage) (any, error) {
 	var in struct {
-		Project  string   `json:"project"`
-		Title    string   `json:"title"`
-		Body     string   `json:"body"`
-		Priority string   `json:"priority"`
-		Assignee string   `json:"assignee"`
-		Queue    string   `json:"queue"`
-		Tags     []string `json:"tags"`
-		DueOn    string   `json:"due_on"`
-		StartOn  string   `json:"start_on"`
-		Kind     string   `json:"kind"`
-		Epic     string   `json:"epic"`
+		Project  string       `json:"project"`
+		Title    string       `json:"title"`
+		Body     string       `json:"body"`
+		Priority string       `json:"priority"`
+		Assignee string       `json:"assignee"`
+		Queue    string       `json:"queue"`
+		Tags     []string     `json:"tags"`
+		DueOn    string       `json:"due_on"`
+		StartOn  string       `json:"start_on"`
+		Kind     string       `json:"kind"`
+		Epic     string       `json:"epic"`
+		People   mcpPeopleArg `json:"people"`
 	}
 	if err := decodeArgs(raw, &in); err != nil {
+		return nil, err
+	}
+	people, err := in.People.change(p)
+	if err != nil {
 		return nil, err
 	}
 	tagIDs, err := s.tagIDs(r, p, in.Tags)
@@ -808,7 +902,7 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 	}
 	t, err := s.tasks.Create(r.Context(), p.WorkspaceID, tasks.ViewerOf(p), tasks.NewTask{
 		ProjectID: project, Title: in.Title, Body: in.Body, Priority: in.Priority, AssigneeID: assignee, QueueID: queue, TagIDs: tagIDs,
-		DueOn: due, StartOn: start, Kind: in.Kind, EpicID: epic,
+		DueOn: due, StartOn: start, Kind: in.Kind, EpicID: epic, People: people,
 	})
 	if err != nil {
 		return nil, err
@@ -822,26 +916,30 @@ func toolCreateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 
 func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawMessage) (any, error) {
 	var in struct {
-		Number   taskArg   `json:"number"`
-		Title    *string   `json:"title"`
-		Body     *string   `json:"body"`
-		Status   *string   `json:"status"`
-		Priority *string   `json:"priority"`
-		Assignee *string   `json:"assignee"`
-		Queue    *string   `json:"queue"`
-		Tags     *[]string `json:"tags"`
-		Blocked  *string   `json:"blocked_reason"`
-		DueOn    *string   `json:"due_on"`
-		StartOn  *string   `json:"start_on"`
-		Kind     string    `json:"kind"`
-		Epic     *string   `json:"epic"`
+		Number   taskArg      `json:"number"`
+		Title    *string      `json:"title"`
+		Body     *string      `json:"body"`
+		Status   *string      `json:"status"`
+		Priority *string      `json:"priority"`
+		Assignee *string      `json:"assignee"`
+		Queue    *string      `json:"queue"`
+		Tags     *[]string    `json:"tags"`
+		Blocked  *string      `json:"blocked_reason"`
+		DueOn    *string      `json:"due_on"`
+		StartOn  *string      `json:"start_on"`
+		Kind     string       `json:"kind"`
+		Epic     *string      `json:"epic"`
+		People   mcpPeopleArg `json:"people"`
 	}
 	if err := decodeArgs(raw, &in); err != nil {
 		return nil, err
 	}
+	people, err := in.People.change(p)
+	if err != nil {
+		return nil, err
+	}
 	var assignee, queue *uuid.UUID
 	var tagIDs *[]uuid.UUID
-	var err error
 	if in.Tags != nil {
 		ids, err := s.tagIDs(r, p, *in.Tags)
 		if err != nil {
@@ -885,7 +983,7 @@ func toolUpdateTask(s *server, r *http.Request, p authz.Principal, raw json.RawM
 		up := tasks.Update{
 			Version: cur.Version, Title: cur.Title, Body: cur.Body, Status: cur.Status, Priority: cur.Priority,
 			QueueID: cur.QueueID, TopicID: cur.TopicID, AssigneeID: cur.AssigneeID, TagIDs: tagIDs, BlockedReason: in.Blocked,
-			DueOn: in.DueOn, StartOn: in.StartOn, Kind: in.Kind, EpicID: epic,
+			DueOn: in.DueOn, StartOn: in.StartOn, Kind: in.Kind, EpicID: epic, People: people,
 		}
 		if in.Title != nil {
 			up.Title = *in.Title
